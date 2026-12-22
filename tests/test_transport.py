@@ -95,3 +95,25 @@ def test_sender_allowlist():
     assert sender_is_allowed("aabbcc", [])
     assert sender_is_allowed("aabbccdd", ["aabb"])
     assert not sender_is_allowed("ffff", ["aabb"])
+
+
+def test_firmware_limit_includes_text_prefix_and_base64_padding():
+    assert MESHCORE_MAX_BINARY_CHUNK == 114
+    assert encoded_length(MESHCORE_MAX_BINARY_CHUNK) <= 160
+    assert encoded_length(MESHCORE_MAX_BINARY_CHUNK + 1) > 160
+
+
+def test_unnamed_events_are_ignored():
+    assert parse_inbound_event({"text": encode_mesh_message(b"missing source")}) is None
+
+
+def test_key_and_name_matching():
+    key = "0123456789abcdef" * 4
+    mesh = types.SimpleNamespace(get_contact_by_key_prefix=lambda prefix: {"public_key": key, "adv_name": "Office"})
+    assert resolve_destination(object(), "!" + key) == key
+    assert sender_is_allowed(key[:12], ["Office"], mesh)
+    assert sender_is_allowed(key[:12], ["!" + key], mesh)
+    assert not sender_is_allowed(key[:12], [key[:12] + "ff"], mesh)
+    assert not sender_is_allowed(key[:4], [key])
+    assert not peer_matches("office", "office2")
+    assert not peer_matches("office", "off")

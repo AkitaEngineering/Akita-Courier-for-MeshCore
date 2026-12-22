@@ -491,6 +491,7 @@ def test_zmodem_receiver_rejects_end_before_expected_size(tmp_path):
     assert not receiver.is_finished()
     assert sender.state == 'sending'
     assert dst.read_bytes() == b"0123"
+    receiver._close_fobj()
 
 
 def test_zmodem_deframe_rejects_oversized_packet(tmp_path):

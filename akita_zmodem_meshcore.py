@@ -13,7 +13,9 @@ import struct
 import signal
 import sys
 import hashlib
+import inspect
 import math
+from contextlib import contextmanager
 
 from mesh_transport import (
     MESHCORE_MAX_BINARY_CHUNK,
@@ -71,6 +73,26 @@ def _cleanup_temp_zips():
 atexit.register(_cleanup_temp_zips)
 
 
+@contextmanager
+def _temporary_zip(cleanup):
+    with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as temp:
+        path = temp.name
+    if cleanup:
+        _temp_zip_files.append(path)
+    try:
+        yield path
+    finally:
+        if cleanup:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                logging.warning("Cannot remove temporary ZIP %s: %s", path, e)
+            if not os.path.lexists(path):
+                _temp_zip_files.remove(path)
+
+
 class UnsafeZipError(Exception):
     """Raised when a zip archive contains unsafe member paths (ZipSlip)."""
 
@@ -98,6 +120,7 @@ APP_PORT_HEADER_SIZE = struct.calcsize(APP_PORT_HEADER_FORMAT)
 MIN_MESH_PACKET_CHUNK_SIZE = APP_PORT_HEADER_SIZE + 16
 DEFAULT_INCOMING_DIR = "incoming"
 DEFAULT_MAX_FILE_SIZE_BYTES = 1048576
+CONTROL_TIMEOUT_S = 5
 DEFAULT_CONFIG = {
     "zmodem_app_port": 2001,
     # Internal protocol data block size. Mesh packets are still fragmented
@@ -140,17 +163,17 @@ logging.basicConfig(
 # -----------------------------------------------------------------------------
 
 
-def load_config(config_file: str = None):
+def load_config(config_file: str = None, *, strict=False):
     """Return configuration dictionary from the given JSON file.
 
-    A missing file is created with defaults. Invalid JSON is left untouched
-    so a typo cannot wipe a working configuration.
+    A missing file is created with defaults. The application uses strict
+    mode so invalid JSON cannot silently disable a sender allowlist.
     """
     if config_file is None:
         config_file = CONFIG_FILE
 
     try:
-        with open(config_file, "r") as f:
+        with open(config_file, "r", encoding="utf-8") as f:
             loaded = json.load(f)
             if not isinstance(loaded, dict):
                 raise ValueError("Configuration must be a JSON object")
@@ -159,12 +182,15 @@ def load_config(config_file: str = None):
             return cfg
     except FileNotFoundError:
         try:
-            with open(config_file, "w") as f:
+            with open(config_file, "x", encoding="utf-8") as f:
                 json.dump(DEFAULT_CONFIG, f, indent=4)
-        except OSError:
-            pass
+        except OSError as e:
+            if strict:
+                raise ValueError(f"Cannot create configuration file {config_file}: {e}") from e
         return DEFAULT_CONFIG.copy()
     except json.JSONDecodeError as e:
+        if strict:
+            raise ValueError(f"Invalid JSON in {config_file}: {e}") from e
         logging.error(
             "Invalid JSON in %s: %s; using defaults (file not overwritten)",
             config_file,
@@ -197,33 +223,54 @@ def calculate_md5(filepath):
     return hash_md5.hexdigest()
 
 
+def _zip_directory(path, zip_name, max_total_bytes):
+    def walk_error(error):
+        # os.walk silently skips unreadable subdirectories by default.
+        raise error
+
+    with zipfile.ZipFile(zip_name, "w", zipfile.ZIP_DEFLATED) as archive:
+        total_bytes = 0
+        for root, dirs, files in os.walk(path, onerror=walk_error):
+            dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+            for directory in dirs:
+                entry = os.path.join(root, directory)
+                archive.write(entry, os.path.relpath(entry, path))
+            for file in files:
+                entry = os.path.join(root, file)
+                if os.path.islink(entry) or os.path.samefile(entry, zip_name):
+                    continue
+                if not os.path.isfile(entry):
+                    raise ValueError(f"Cannot archive non-regular file: {entry}")
+                total_bytes += os.path.getsize(entry)
+                if max_total_bytes and total_bytes > max_total_bytes:
+                    raise ValueError("Directory exceeds max_file_size_bytes uncompressed")
+                archive.write(entry, os.path.relpath(entry, path))
+
+
 def _safe_extract_zip(
         zip_path, extract_to, overwrite=True, max_total_bytes=None):
     """Safely extract a zip file into `extract_to` preventing ZipSlip.
 
-    Streams entry names to avoid loading an entire name list into memory.
-    Raises an Exception if any member would extract outside `extract_to`, or
-    if `overwrite` is false and an archive member would replace a file.
+    Check paths, sizes, collisions and CRCs before opening any output file.
     """
-    import zipfile
-    import os
-
     with zipfile.ZipFile(zip_path, 'r') as z:
         members = []
+        destinations = set()
         advertised = 0
+        abs_base = os.path.realpath(extract_to)
         for info in z.infolist():
             member = info.filename
             normalized = os.path.normpath(member)
-            if normalized.startswith('..') or os.path.isabs(normalized):
+            if normalized == '..' or normalized.startswith('..' + os.sep) or os.path.isabs(normalized):
                 raise UnsafeZipError(f"Unsafe path in zip archive: {member}")
             dest_path = os.path.join(extract_to, normalized)
             abs_dest = os.path.realpath(dest_path)
-            abs_base = os.path.realpath(extract_to)
-            if not (
-                abs_dest == abs_base or abs_dest.startswith(
-                    abs_base + os.sep)):
+            if os.path.commonpath((abs_base, abs_dest)) != abs_base:
                 raise UnsafeZipError(
                     f"Zip would extract outside target: {member}")
+            if os.path.normcase(abs_dest) in destinations:
+                raise UnsafeZipError(f"Duplicate path in zip archive: {member}")
+            destinations.add(os.path.normcase(abs_dest))
             if not overwrite and not (member.endswith('/') or info.is_dir()):
                 if os.path.lexists(abs_dest):
                     raise FileExistsError(
@@ -233,6 +280,10 @@ def _safe_extract_zip(
                 raise UnsafeZipError(
                     "Zip uncompressed size exceeds max_file_size_bytes")
             members.append((info, member, abs_dest))
+
+        damaged = z.testzip()
+        if damaged is not None:
+            raise zipfile.BadZipFile(f"Damaged file in zip archive: {damaged}")
 
         written = 0
         for info, member, abs_dest in members:
@@ -266,19 +317,15 @@ class AkitaZmodemMeshCore:
         self.transfer_id_counter = 0
         self.running = True
         self._mesh_receive_queue = None
-        self._temp_zips = []  # track temp archives for cleanup
         self._control_server = None
         self._start_buffers = {}
         self._completed_receivers = {}
         self._transfer_results = {}
         self._send_lock = asyncio.Lock()
-        # register instance temp files in global list for atexit cleanup
-
-        def _register(fp):
-            _temp_zip_files.append(fp)
-        self._register_temp = _register
-
-        base = load_config(config_file)
+        self._supports_attempt = False
+        self._message_second = None
+        self._message_attempts = {}
+        base = load_config(config_file, strict=True)
         self.app_config = base.copy()
         if cli_config_overrides:
             self.app_config.update(cli_config_overrides)
@@ -381,12 +428,10 @@ class AkitaZmodemMeshCore:
         if control_port is not None and not 0 <= control_port <= 65535:
             raise ValueError("control_port must be between 0 and 65535")
 
-        if not isinstance(self.app_config.get("control_host", ""), str):
-            raise ValueError("control_host must be a string")
-        if not isinstance(
-                self.app_config.get("incoming_dir", DEFAULT_INCOMING_DIR),
-                str):
-            raise ValueError("incoming_dir must be a string")
+        for key in ("control_host", "mesh_tcp_host", "mesh_serial_port", "incoming_dir"):
+            value = self._require_type(key, str)
+            if not value.strip() or "\x00" in value:
+                raise ValueError(f"{key} must be a non-empty string without NUL characters")
 
         conn_type = self.app_config.get("mesh_connection_type")
         if conn_type not in ("serial", "tcp"):
@@ -425,11 +470,9 @@ class AkitaZmodemMeshCore:
             raise ValueError("auto_receive must be a boolean")
 
         allowed = self.app_config.get("allowed_senders", [])
-        if allowed is None:
-            allowed = []
         if not isinstance(allowed, list) or not all(
-                isinstance(item, str) for item in allowed):
-            raise ValueError("allowed_senders must be a list of strings")
+                isinstance(item, str) and item.strip().lstrip("!") for item in allowed):
+            raise ValueError("allowed_senders must be a list of non-empty strings")
 
         tx_delay_ms = self.app_config.get(
             "tx_delay_ms", DEFAULT_CONFIG["tx_delay_ms"])
@@ -505,11 +548,13 @@ class AkitaZmodemMeshCore:
 
     async def _handle_control_client(self, reader, writer):
         try:
-            raw = await reader.readline()
+            raw = await asyncio.wait_for(reader.readline(), CONTROL_TIMEOUT_S)
             request = json.loads(raw.decode("utf-8"))
             command = request.get("command")
             tid = request.get("id")
             if tid is not None:
+                if not str(tid).isdecimal():
+                    raise ValueError("Invalid transfer id")
                 tid = int(tid)
 
             if command == "status":
@@ -525,12 +570,16 @@ class AkitaZmodemMeshCore:
                         response["error"] = f"transfer {tid} not found"
             else:
                 response = {"ok": False, "error": f"unknown command: {command}"}
+        except asyncio.TimeoutError:
+            response = {"ok": False, "error": "control request timed out"}
         except Exception as e:
             response = {"ok": False, "error": str(e)}
         try:
             writer.write(
                 (json.dumps(response, default=str) + "\n").encode("utf-8"))
-            await writer.drain()
+            await asyncio.wait_for(writer.drain(), CONTROL_TIMEOUT_S)
+        except (OSError, asyncio.TimeoutError):
+            pass
         finally:
             writer.close()
             try:
@@ -563,10 +612,18 @@ class AkitaZmodemMeshCore:
 
             if self.mesh:
                 logging.info("Connected to MeshCore Network.")
+                send_msg = getattr(getattr(self.mesh, "commands", None), "send_msg", None)
+                self._supports_attempt = bool(
+                    send_msg and {"timestamp", "attempt"} <= inspect.signature(send_msg).parameters.keys())
                 self.mesh.subscribe(
                     EventType.CONTACT_MSG_RECV,
                     self._on_mesh_message)
                 self.mesh.subscribe(EventType.ERROR, self._on_mesh_error)
+                # MeshCore 2.3.7 connects with an empty contact cache.
+                # Populate it before resolving destinations or accepting files.
+                ensure_contacts = getattr(self.mesh, "ensure_contacts", None)
+                if callable(ensure_contacts):
+                    await ensure_contacts()
                 start_fetch = getattr(
                     self.mesh, "start_auto_message_fetching", None)
                 if callable(start_fetch):
@@ -574,6 +631,7 @@ class AkitaZmodemMeshCore:
                 return True
         except Exception as e:
             logging.error(f"Connection Failed: {e}")
+            await self.stop()
         return False
 
     async def _on_mesh_message(self, event):
@@ -598,9 +656,21 @@ class AkitaZmodemMeshCore:
     # Send Logic
     # -------------------------------------------------------------------------
     async def _mesh_send(self, dest, chunk: bytes):
-        dest = resolve_destination(self.mesh, dest)
         message = encode_mesh_message(chunk)
-        result = await self.mesh.commands.send_msg(dest, message)
+        options = {}
+        if self._supports_attempt:
+            # Equal binary fragments within one second produce identical
+            # packets. Give each occurrence a distinct companion attempt byte.
+            if self._message_attempts.get(message, 0) > 255 and self._message_second == int(time.time()):
+                await asyncio.sleep(1)
+            second = int(time.time())
+            if second != self._message_second:
+                self._message_attempts.clear()
+                self._message_second = second
+            attempt = self._message_attempts.get(message, 0)
+            self._message_attempts[message] = attempt + 1
+            options = {"timestamp": second, "attempt": attempt}
+        result = await self.mesh.commands.send_msg(dest, message, **options)
         if is_command_error(result, EventType.ERROR):
             reason = getattr(result, "payload", result)
             raise RuntimeError(f"send_msg failed: {reason}")
@@ -623,64 +693,54 @@ class AkitaZmodemMeshCore:
             await asyncio.sleep(self.tx_delay_s)
 
     async def send_file(self, dest_node, filepath, cli_event=None):
-        if not self.mesh:
-            if cli_event:
-                cli_event.set()
-            return None
-        if os.path.isdir(filepath):
-            logging.error(f"Path '{filepath}' is a directory, not a file")
-            if cli_event:
-                cli_event.set()
-            return None
-        if not isinstance(dest_node, str) or not dest_node:
-            logging.error(f"Invalid destination node: {dest_node}")
-            if cli_event:
-                cli_event.set()
-            return None
-
-        if not os.path.exists(filepath):
-            logging.error(f"File not found: {filepath}")
-            if cli_event:
-                cli_event.set()
-            return None
-
-        tid = self.generate_transfer_id()
-        fsize = os.path.getsize(filepath)
-        if self.max_file_size_bytes and fsize > self.max_file_size_bytes:
-            logging.error(
-                f"File too large: {fsize:,} bytes exceeds max_file_size_bytes "
-                f"({self.max_file_size_bytes:,})")
-            if cli_event:
-                cli_event.set()
-            return None
-        # calculate checksum in a thread to avoid blocking the event loop
-        checksum = await asyncio.to_thread(calculate_md5, filepath)
-        fname = os.path.basename(filepath)
-
-        logging.info(
-            f"[Tx-{tid}] File: {fname} | Size: {fsize:,} bytes | MD5: {checksum}")
-
+        sync_f = None
         try:
-            # Open file in thread to avoid blocking loop
+            if not self.mesh or not self.running:
+                raise RuntimeError("Mesh is not connected")
+            if not isinstance(dest_node, str) or not dest_node.strip().lstrip("!"):
+                raise ValueError(f"Invalid destination node: {dest_node}")
+            if not os.path.isfile(filepath):
+                raise ValueError(f"Not a regular file: {filepath}")
+            dest_node = dest_node.strip()
+            dest = resolve_destination(self.mesh, dest_node)
+            if isinstance(dest, str) and callable(getattr(self.mesh, "ensure_contacts", None)):
+                # The companion command takes a six-byte hex prefix or a contact.
+                if len(dest) < 12 or len(dest) % 2 or not all(c in "0123456789abcdefABCDEF" for c in dest):
+                    raise ValueError(f"Unknown MeshCore contact: {dest_node}")
             sync_f = await asyncio.to_thread(open, filepath, "rb")
-            # let the sender know the configured chunk size (legacy key
-            # "chunk_size", kept for compatibility)
-            sz = self.app_config.get(
-                "chunk_size", DEFAULT_CONFIG["chunk_size"])
-            sender = await asyncio.to_thread(zmodem.Sender, sync_f, sz)
+            fsize = os.fstat(sync_f.fileno()).st_size
+            if self.max_file_size_bytes and fsize > self.max_file_size_bytes:
+                raise ValueError(f"File too large: {fsize:,} bytes exceeds max_file_size_bytes")
+            checksum = await asyncio.to_thread(calculate_md5, filepath)
+            sender = await asyncio.to_thread(zmodem.Sender, sync_f, self.app_config["chunk_size"])
+            if getattr(sender, "filesize", fsize) != fsize:
+                raise ValueError("File size changed while preparing transfer")
+            peer = dest.get("public_key", dest_node) if isinstance(dest, dict) else dest
+            if self._active_transfer(peer) is not None or any(
+                    t["state"] == "receiving" and peer_matches(dest, t.get("dest"))
+                    for t in self.transfers.values()):
+                raise ValueError(f"Transfer already active for {dest_node}")
+            if not self.running:
+                raise RuntimeError("Mesh stopped while preparing transfer")
+        except asyncio.CancelledError:
+            if sync_f:
+                sync_f.close()
+            raise
         except Exception as e:
-            logging.error(f"Zmodem Init Error: {e}")
-            if 'sync_f' in locals() and sync_f:
+            logging.error(f"Cannot send '{filepath}': {e}")
+            if sync_f:
                 sync_f.close()
             if cli_event:
                 cli_event.set()
             return None
 
+        tid = self.generate_transfer_id()
+        logging.info(f"[Tx-{tid}] File: {os.path.basename(filepath)} | Size: {fsize:,} bytes | MD5: {checksum}")
         self.transfers[tid] = {
             "state": "sending", "sender": sender, "sync_f": sync_f,
             "file": filepath, "dest": dest_node,
-            "dest_resolved": resolve_destination(self.mesh, dest_node),
-            "start": time.time(),
+            "dest_resolved": dest, "ack_event": asyncio.Event(),
+            "sender_lock": asyncio.Lock(), "start": time.time(),
             "last_act": time.time(), "bytes": 0, "total": fsize,
             "cli_event": cli_event
         }
@@ -691,74 +751,51 @@ class AkitaZmodemMeshCore:
     async def _send_loop(self, tid):
         t = self.transfers[tid]
         sender = t["sender"]
-        dest = t["dest"]
+        dest = t["dest_resolved"]
 
-        # Progress Bar
+        ack_event = t["ack_event"]
         pbar = None
-        if TQDM_AVAILABLE:
-            pbar = tqdm(
-                total=t["total"],
-                desc=f"Tx-{tid}",
-                unit="B",
-                unit_scale=True,
-                leave=True)
-
         try:
-            consecutive_failures = 0
-            last_send = 0.0
+            if TQDM_AVAILABLE:
+                pbar = tqdm(total=t["total"], desc=f"Tx-{tid}", unit="B", unit_scale=True)
+            failures = 0
             retry_packet = b""
-            while self.running:
-                if tid not in self.transfers:
-                    break
-                if await asyncio.to_thread(sender.is_finished):
-                    logging.info(f"[Tx-{tid}] Transfer Complete.")
+            while self.running and tid in self.transfers:
+                if pbar and t["bytes"] > pbar.n:
+                    pbar.update(t["bytes"] - pbar.n)
+                if sender.is_finished():
+                    logging.info("[Tx-%s] Transfer complete.", tid)
                     t["state"] = "completed"
                     break
 
-                packet = retry_packet or await asyncio.to_thread(sender.get_next_packet)
-                retransmitting = bool(retry_packet)
+                async with t["sender_lock"]:
+                    ack_event.clear()
+                    packet = retry_packet or await asyncio.to_thread(sender.get_next_packet)
                 if not packet:
-                    waiting = (
-                        time.time() - last_send >= self.retransmit_timeout_s
-                        and last_send > 0)
-                    if waiting:
-                        packet = await asyncio.to_thread(sender.peek_retransmit)
-                        retransmitting = bool(packet)
-                        if retransmitting:
-                            logging.info(
-                                f"[Tx-{tid}] Retransmitting unacked packet")
-
-                if packet:
-                    logging.debug(
-                        f"[Tx-{tid}] next packet size {len(packet)} "
-                        f"state={getattr(sender, 'state', 'unknown')}")
+                    # A reply can arrive while we are still pacing the final
+                    # fragment. An accepted reply wakes this loop immediately.
                     try:
-                        await self._send_packet_chunks(dest, packet)
-                        consecutive_failures = 0
-                        retry_packet = b""
-                        last_send = time.time()
-                    except Exception as e:
-                        retry_packet = packet
-                        consecutive_failures += 1
-                        logging.warning(f"[Tx-{tid}] Send Fail: {e}")
-                        if (
-                                consecutive_failures
-                                >= self.max_consecutive_send_failures):
-                            logging.error(
-                                f"[Tx-{tid}] Too many consecutive send "
-                                "failures; cancelling transfer")
-                            return
-                        await asyncio.sleep(1.0)
+                        await asyncio.wait_for(ack_event.wait(), self.retransmit_timeout_s)
                         continue
-
-                    if pbar and not retransmitting:
-                        pbar.update(getattr(sender, "last_payload_bytes", 0)
-                                    or 0)
-                else:
-                    await asyncio.sleep(0.1)
-
+                    except asyncio.TimeoutError:
+                        packet = sender.peek_retransmit()
+                        if not packet:
+                            continue
+                        logging.info("[Tx-%s] Retransmitting unacknowledged packet", tid)
+                try:
+                    await self._send_packet_chunks(dest, packet)
+                    failures = 0
+                    retry_packet = b""
+                except Exception as e:
+                    failures += 1
+                    logging.warning("[Tx-%s] Send failed: %s", tid, e)
+                    if failures >= self.max_consecutive_send_failures:
+                        logging.error("[Tx-%s] Too many consecutive send failures", tid)
+                        return
+                    await asyncio.sleep(1.0)
+                    retry_packet = b"" if ack_event.is_set() else packet
         except Exception as e:
-            logging.error(f"[Tx-{tid}] Error: {e}")
+            logging.error("[Tx-%s] Error: %s", tid, e)
         finally:
             if pbar:
                 pbar.close()
@@ -767,31 +804,38 @@ class AkitaZmodemMeshCore:
     # -------------------------------------------------------------------------
     # Receive Logic
     # -------------------------------------------------------------------------
-    async def receive_file(self, filepath, overwrite=False, cli_event=None):
-        if os.path.isdir(filepath):
-            logging.error(f"Destination is a directory, not a file: {filepath}")
+    async def receive_file(self, filepath, overwrite=False, cli_event=None, *, resume=False):
+        if not self.running or os.path.isdir(filepath):
+            logging.error(f"Cannot receive to destination: {filepath}")
             if cli_event:
                 cli_event.set()
             return None
-        if os.path.lexists(filepath) and not overwrite:
-            logging.error(f"File exists: {filepath} (Use --overwrite)")
+        if resume and (overwrite or not os.path.isfile(filepath) or os.path.islink(filepath)):
+            logging.error("Resume requires an existing regular partial file and no --overwrite")
+            if cli_event:
+                cli_event.set()
+            return None
+        if os.path.lexists(filepath) and not (overwrite or resume):
+            logging.error(f"File exists: {filepath} (Use --overwrite or --resume)")
             if cli_event:
                 cli_event.set()
             return None
         parent = os.path.dirname(os.path.abspath(filepath))
-        if parent:
-            try:
-                os.makedirs(parent, exist_ok=True)
-            except OSError as e:
-                logging.error(f"Cannot create destination directory: {e}")
-                if cli_event:
-                    cli_event.set()
-                return None
+        try:
+            os.makedirs(parent, exist_ok=True)
+            partial = os.stat(filepath, follow_symlinks=False) if resume else None
+        except OSError as e:
+            logging.error("Cannot prepare destination: %s", e)
+            if cli_event:
+                cli_event.set()
+            return None
 
         tid = self.generate_transfer_id()
         self.transfers[tid] = {
             "state": "waiting", "receiver": None, "sync_f": None,
             "file": filepath, "dest": None, "start": time.time(),
+            "file_mode": "r+b" if resume else "wb" if overwrite else "xb",
+            "partial": partial,
             "last_act": time.time(), "bytes": 0,
             "cli_event": cli_event
         }
@@ -820,18 +864,6 @@ class AkitaZmodemMeshCore:
             except Exception as e:
                 logging.error(f"Listener Error: {e}")
 
-    def _incoming_size_allowed(self, data):
-        parser = getattr(zmodem, "parse_start_header", None)
-        if parser is None:
-            return True
-        info = parser(data)
-        if info is None:
-            return True
-        _name, size = info
-        if self.max_file_size_bytes and size > self.max_file_size_bytes:
-            return False
-        return True
-
     def _unique_incoming_path(self, filename):
         base = os.path.join(self.incoming_dir, filename)
         if not os.path.lexists(base):
@@ -844,81 +876,84 @@ class AkitaZmodemMeshCore:
                 return candidate
             n += 1
 
-    async def _match_transfer(self, src, data):
-        # Active peer sessions take priority over unbound receive requests.
-        for tid, t in list(self.transfers.items()):
+    def _active_transfer(self, src):
+        for tid, t in self.transfers.items():
             if t["state"] == "receiving" and t.get("dest") == src:
                 return tid
-            if t["state"] == "sending" and (
-                    peer_matches(t.get("dest"), src)
-                    or peer_matches(t.get("dest_resolved"), src)):
-                return tid
-        for tid, t in list(self.transfers.items()):
-            if t["state"] == "waiting":
-                if not self._looks_like_zmodem_start(data):
-                    logging.warning(
-                        "[Rx-%s] Ignoring non-ZMODEM start from %s",
-                        tid,
-                        src)
-                    return None
-                if not self._incoming_size_allowed(data):
-                    logging.error(
-                        "[Rx-%s] Incoming file from %s exceeds "
-                        "max_file_size_bytes",
-                        tid,
-                        src)
-                    self.cancel_transfer(tid)
-                    return None
-                t["dest"] = src
-                t["state"] = "receiving"
-                t["sync_f"] = None
-                try:
-                    t["receiver"] = await asyncio.to_thread(
-                        zmodem.Receiver, t["file"])
-                    t["receiver"].max_file_size = self.max_file_size_bytes
-                except Exception as e:
-                    logging.error(
-                        f"[Rx-{tid}] Cannot init receiver for '{t['file']}': {e}")
-                    self.cancel_transfer(tid)
-                    continue
-                logging.info(f"[Rx-{tid}] Incoming stream from {src} accepted")
+            if t["state"] == "sending" and peer_matches(t.get("dest_resolved", t.get("dest")), src):
                 return tid
         return None
 
-    async def _maybe_auto_receive(self, src, data):
-        if not self.auto_receive:
-            return None
-        if not self._looks_like_zmodem_start(data):
-            return None
-        if not sender_is_allowed(src, self.allowed_senders):
-            logging.warning(
-                "Ignoring inbound transfer from disallowed sender %s", src)
-            return None
-        if not self._incoming_size_allowed(data):
-            logging.error(
-                "Incoming file from %s exceeds max_file_size_bytes", src)
+    def _bind_receiver(self, t, src, incoming_size):
+        path = t["file"]
+        if t["file_mode"] == "wb":
+            # Keep the original untouched until the transfer is complete.
+            handle = tempfile.NamedTemporaryFile(
+                dir=os.path.dirname(os.path.abspath(path)), prefix=".akita-", delete=False)
+            t["staged_path"] = handle.name
+        else:
+            handle = open(path, t["file_mode"])
+        t["sync_f"] = handle
+        if t["partial"] is not None:
+            current = os.fstat(handle.fileno())
+            if not os.path.samestat(t["partial"], current) or t["partial"].st_mtime_ns != current.st_mtime_ns:
+                raise ValueError("Partial file changed while waiting for the transfer")
+            if current.st_size >= incoming_size:
+                raise ValueError("Partial file must be smaller than the incoming file")
+        receiver = zmodem.Receiver(handle)
+        receiver.max_file_size = self.max_file_size_bytes
+        t.update(dest=src, state="receiving", receiver=receiver, last_act=time.time())
+
+    async def _match_transfer(self, src, data):
+        # Active peer sessions take priority over unbound receive requests.
+        active = self._active_transfer(src)
+        if active is not None:
+            return active
+        if not self._looks_like_zmodem_start(data) or not sender_is_allowed(src, self.allowed_senders, self.mesh):
             return None
         parser = getattr(zmodem, "parse_start_header", None)
-        info = parser(data) if parser else None
-        raw_name = info[0] if info else None
-        filename = (
-            sanitize_filename(raw_name)
-            or f"transfer-{self.transfer_id_counter + 1}")
-        try:
-            os.makedirs(self.incoming_dir, exist_ok=True)
-        except OSError as e:
-            logging.error("Cannot create incoming_dir '%s': %s",
-                          self.incoming_dir, e)
+        info = parser(data, verify_crc=True) if parser else (None, 0)
+        if info is None:
             return None
-        dest = self._unique_incoming_path(filename)
-        logging.info("Auto-receive from %s -> %s", src, dest)
-        return await self.receive_file(dest, overwrite=False)
+        raw_name, size = info
+        tid = next((i for i, t in self.transfers.items() if t["state"] == "waiting"), None)
+        if self.max_file_size_bytes and size > self.max_file_size_bytes:
+            logging.error("Incoming file from %s exceeds max_file_size_bytes", src)
+            if tid is not None:
+                self.cancel_transfer(tid)
+            return None
+        if tid is None:
+            if not self.auto_receive:
+                return None
+            filename = sanitize_filename(raw_name) or f"transfer-{self.transfer_id_counter + 1}"
+            dest = self._unique_incoming_path(filename)
+            logging.info("Auto-receive from %s -> %s", src, dest)
+            tid = await self.receive_file(dest)
+            if tid is None:
+                return None
+
+        self._completed_receivers.pop(src, None)
+        try:
+            self._bind_receiver(self.transfers[tid], src, size)
+        except Exception as e:
+            logging.error("[Rx-%s] Cannot initialize receiver: %s", tid, e)
+            self.cancel_transfer(tid)
+            return None
+        logging.info("[Rx-%s] Incoming stream from %s accepted", tid, src)
+        return tid
 
     async def _handle_receiving(self, tid, t, data):
         receiver = t["receiver"]
         logging.debug(f"[Rx-{tid}] delivering {len(data)} bytes to receiver")
+        if t.get("end_pending") and data != zmodem._frame(b'E'):
+            return
         resp = await asyncio.to_thread(receiver.receive, data)
-        t["bytes"] = getattr(receiver, "offset", t["bytes"])
+        if tid not in self.transfers:
+            return
+        offset = getattr(receiver, "offset", t["bytes"])
+        if offset != t["bytes"]:
+            t["last_act"] = time.time()
+            t["bytes"] = offset
         expected = getattr(receiver, "expected_size", None)
         t["total"] = expected
         if (self.max_file_size_bytes and expected
@@ -928,29 +963,47 @@ class AkitaZmodemMeshCore:
                 "max_file_size_bytes")
             self.cancel_transfer(tid)
             return
-        finished = await asyncio.to_thread(receiver.is_finished)
+        finished = receiver.is_finished()
+        if finished and "staged_path" in t:
+            os.replace(t["staged_path"], t["file"])
+            del t["staged_path"]
+        if resp:
+            logging.debug(f"[Rx-{tid}] sending {len(resp)} bytes back")
+            try:
+                await self._send_packet_chunks(t["dest"], resp)
+                t["reply_failures"] = 0
+            except Exception as e:
+                # The sender will repeat its unacknowledged frame. Preserve
+                # the writer and offset so we can acknowledge that duplicate.
+                t["end_pending"] = finished
+                t["reply_failures"] = t.get("reply_failures", 0) + 1
+                logging.warning("[Rx-%s] Reply failed: %s", tid, e)
+                if t["reply_failures"] >= self.max_consecutive_send_failures:
+                    self.cancel_transfer(tid)
+                return
         if finished:
-            t["state"] = "completed"
             if len(self._completed_receivers) >= self.app_config["max_inbound_queue"]:
                 self._completed_receivers.pop(next(iter(self._completed_receivers)))
             self._completed_receivers[t["dest"]] = (time.time(), receiver)
-        if resp:
-            logging.debug(f"[Rx-{tid}] sending {len(resp)} bytes back")
-            await self._send_packet_chunks(t["dest"], resp)
-        if finished:
-            logging.info(f"[Rx-{tid}] Transfer Complete.")
             checksum = await asyncio.to_thread(calculate_md5, t["file"])
             logging.info(f"[Rx-{tid}] File Saved. MD5: {checksum}")
+            t["state"] = "completed"
             self.cancel_transfer(tid)
 
     async def _handle_sending_ack(self, tid, t, data):
         logging.debug(f"[Tx-{tid}] delivering {len(data)} bytes to sender")
-        resp = await asyncio.to_thread(t["sender"].receive, data)
-        t["bytes"] = getattr(t["sender"], "acked_offset", t["bytes"])
+        sender = t["sender"]
+        async with t["sender_lock"]:
+            previous = sender.state
+            resp = sender.receive(data)
+            if sender.state != previous:
+                t["last_act"] = time.time()
+                t["bytes"] = sender.acked_offset
+                t["ack_event"].set()
         logging.debug(
             f"[Tx-{tid}] sender returned {len(resp) if resp else 0} bytes")
         if resp:
-            await self._send_packet_chunks(t["dest"], resp)
+            await self._send_packet_chunks(t["dest_resolved"], resp)
 
     async def _handle_zmodem_data(self, src, data):
         now = time.time()
@@ -958,16 +1011,14 @@ class AkitaZmodemMeshCore:
             for peer, (created, _) in list(cache.items()):
                 if now - created > self.timeout:
                     del cache[peer]
-        completed = self._completed_receivers.get(src)
-        if completed and data == zmodem._frame(b'E'):
-            await self._send_packet_chunks(src, data)
-            return
-        bound = any(
-            t["state"] != "waiting" and (
-                peer_matches(t.get("dest"), src)
-                or peer_matches(t.get("dest_resolved"), src))
-            for t in self.transfers.values())
-        if not bound and hasattr(zmodem, 'parse_start_header'):
+        active_tid = self._active_transfer(src)
+        if active_tid is None:
+            if src in self._completed_receivers and data == zmodem._frame(b'E'):
+                await self._send_packet_chunks(src, data)
+                return
+            if not sender_is_allowed(src, self.allowed_senders, self.mesh):
+                return
+        if active_tid is None and hasattr(zmodem, 'parse_start_header'):
             if self._looks_like_zmodem_start(data):
                 if len(self._start_buffers) >= self.app_config["max_inbound_queue"]:
                     self._start_buffers.pop(next(iter(self._start_buffers)))
@@ -981,20 +1032,11 @@ class AkitaZmodemMeshCore:
                 return
             data = bytes(pending[1])
             del self._start_buffers[src]
-            frames = list(zmodem._deframe(bytearray(data[:frame_size])))
-            if not frames or zmodem.parse_start_header(data) is None:
+        if active_tid is None:
+            active_tid = await self._match_transfer(src, data)
+            if active_tid is None:
                 return
-            self._completed_receivers.pop(src, None)
-        active_tid = await self._match_transfer(src, data)
-        if not active_tid:
-            created = await self._maybe_auto_receive(src, data)
-            if created:
-                active_tid = await self._match_transfer(src, data)
-        if not active_tid:
-            return
         t = self.transfers[active_tid]
-        t["last_act"] = time.time()
-
         try:
             if t["state"] == "receiving":
                 await self._handle_receiving(active_tid, t, data)
@@ -1009,145 +1051,55 @@ class AkitaZmodemMeshCore:
     # -------------------------------------------------------------------------
 
     async def send_directory(self, dest, path, cli_event, cleanup=True):
-        if not self.mesh:
-            if cli_event:
-                cli_event.set()
-            return None
-        if not isinstance(dest, str) or not dest:
-            logging.error(f"Invalid destination node: {dest}")
-            if cli_event:
-                cli_event.set()
-            return None
-        if not os.path.isdir(path):
-            logging.error(f"Directory not found: {path}")
-            if cli_event:
-                cli_event.set()
-            return None
-
-        # create temporary zip file in system temp directory to avoid cluttering
-        # the working directory; the file is deleted when the transfer finishes
-        # (or on error).
-        import tempfile
-
-        with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tf:
-            zip_name = tf.name
-        logging.info(f"Compressing directory '{path}' into {zip_name}...")
-
-        def _zip():
-            with zipfile.ZipFile(zip_name, 'w', zipfile.ZIP_DEFLATED) as z:
-                total_bytes = 0
-                for root, dirs, files in os.walk(path):
-                    dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
-                    for directory in dirs:
-                        p = os.path.join(root, directory)
-                        z.write(p, os.path.relpath(p, path))
-                    for file in files:
-                        p = os.path.join(root, file)
-                        # skip symlinks to avoid unintentionally archiving
-                        # system paths
-                        if os.path.islink(p):
-                            logging.debug(
-                                f"Skipping symlink {p} in directory transfer")
-                            continue
-                        total_bytes += os.path.getsize(p)
-                        if self.max_file_size_bytes and total_bytes > self.max_file_size_bytes:
-                            raise ValueError("Directory exceeds max_file_size_bytes uncompressed")
-                        z.write(p, os.path.relpath(p, path))
-
+        tid = None
         try:
-            await asyncio.to_thread(_zip)
+            if not self.mesh or not self.running:
+                raise RuntimeError("Mesh is not connected")
+            if not isinstance(dest, str) or not dest.strip():
+                raise ValueError(f"Invalid destination node: {dest}")
+            if not os.path.isdir(path):
+                raise ValueError(f"Directory not found: {path}")
+            with _temporary_zip(cleanup) as zip_name:
+                logging.info("Compressing directory '%s'...", path)
+                await asyncio.to_thread(_zip_directory, path, zip_name, self.max_file_size_bytes)
+                done = asyncio.Event()
+                tid = await self.send_file(dest, zip_name, done)
+                if tid is not None:
+                    try:
+                        await done.wait()
+                    finally:
+                        self.cancel_transfer(tid)
         except Exception as e:
-            logging.error(f"Error compressing directory '{path}': {e}")
-            # cleanup temp file if it exists
-            try:
-                if os.path.exists(zip_name):
-                    os.remove(zip_name)
-            except Exception:
-                pass
+            logging.error("Cannot send directory '%s': %s", path, e)
+        finally:
             if cli_event:
                 cli_event.set()
-            return None
-
-        f_event = asyncio.Event()
-        tid = await self.send_file(dest, zip_name, f_event)
-
-        try:
-            if tid:
-                await f_event.wait()
-        finally:
-            # Ensure the temporary zip is removed where possible
-            if cleanup:
-                try:
-                    if os.path.exists(zip_name):
-                        os.remove(zip_name)
-                except Exception as e:
-                    logging.warning(
-                        f"Failed to remove temp zip '{zip_name}': {e}")
-            if cli_event:
-                try:
-                    cli_event.set()
-                except Exception:
-                    pass
         return tid
 
-    async def receive_directory(
-            self,
-            path,
-            overwrite,
-            cli_event,
-            cleanup=True):
-        if os.path.exists(path) and not os.path.isdir(path):
-            logging.error(f"Directory destination is a file: {path}")
+    async def receive_directory(self, path, overwrite, cli_event, cleanup=True):
+        tid = None
+        try:
+            os.makedirs(path, exist_ok=True)
+            with _temporary_zip(cleanup) as zip_name:
+                done = asyncio.Event()
+                tid = await self.receive_file(zip_name, True, done)
+                if tid is None:
+                    return None
+                try:
+                    await done.wait()
+                finally:
+                    self.cancel_transfer(tid)
+                if self._transfer_results.get(tid):
+                    logging.info("Extracting to '%s'...", path)
+                    await asyncio.to_thread(
+                        _safe_extract_zip, zip_name, path, overwrite, self.max_file_size_bytes)
+        except Exception as e:
+            if tid is not None:
+                self._transfer_results[tid] = False
+            logging.error("Cannot receive directory '%s': %s", path, e)
+        finally:
             if cli_event:
                 cli_event.set()
-            return None
-        if not os.path.exists(path):
-            os.makedirs(path, exist_ok=True)
-        # create a secure temporary file for the incoming zip to avoid
-        # predictable filenames and TOCTOU issues
-        with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tf:
-            zip_name = tf.name
-
-        f_event = asyncio.Event()
-        tid = await self.receive_file(zip_name, True, f_event)
-        if tid:
-            self._temp_zips.append(zip_name)
-            self._register_temp(zip_name)
-            await f_event.wait()
-            if self._transfer_results.get(tid) and os.path.exists(zip_name):
-                logging.info(f"Extracting to '{path}'...")
-                try:
-                    await asyncio.to_thread(
-                        _safe_extract_zip,
-                        zip_name,
-                        path,
-                        overwrite,
-                        self.max_file_size_bytes or None)
-                except UnsafeZipError as e:
-                    self._transfer_results[tid] = False
-                    logging.error(f"Received zip rejected as unsafe: {e}")
-                except Exception as e:
-                    self._transfer_results[tid] = False
-                    logging.error(
-                        f"Failed to extract received zip '{zip_name}': {e}")
-                finally:
-                    if cleanup:
-                        try:
-                            os.remove(zip_name)
-                        except OSError:
-                            pass
-            elif cleanup:
-                try:
-                    os.remove(zip_name)
-                except OSError:
-                    pass
-        elif cleanup:
-            try:
-                os.remove(zip_name)
-            except OSError:
-                pass
-        if cli_event:
-            cli_event.set()
         return tid
 
     def cancel_transfer(self, tid):
@@ -1159,47 +1111,21 @@ class AkitaZmodemMeshCore:
             task = t.get("task")
             if task and not task.done() and task is not asyncio.current_task():
                 task.cancel()
-            # Close any file handles in a thread to avoid blocking the loop
-            if t.get("sync_f"):
+            # Writes are flushed per block. Close before signaling callers
+            # so temporary files can also be removed on Windows.
+            handle = t.get("sync_f") or getattr(t.get("receiver"), "fobj", None)
+            if handle:
                 try:
-                    f = t["sync_f"]
-                    try:
-                        loop = asyncio.get_running_loop()
-                    except RuntimeError:
-                        loop = None
-                    if loop and loop.is_running():
-                        # schedule a threaded close
-                        asyncio.create_task(asyncio.to_thread(f.close))
-                    else:
-                        try:
-                            f.close()
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
-            # If receiver exists and holds an open file, close that safely
-            if t.get("receiver"):
+                    handle.close()
+                except OSError as e:
+                    logging.warning("Failed to close transfer %s: %s", tid, e)
+            if "staged_path" in t:
                 try:
-                    rcv = t["receiver"]
-                    if hasattr(rcv, 'fobj') and rcv.fobj:
-                        try:
-                            loop = None
-                            try:
-                                loop = asyncio.get_running_loop()
-                            except RuntimeError:
-                                loop = None
-                            if loop and loop.is_running():
-                                asyncio.create_task(
-                                    asyncio.to_thread(rcv.fobj.close))
-                            else:
-                                try:
-                                    rcv.fobj.close()
-                                except Exception:
-                                    pass
-                        except Exception:
-                            pass
-                except Exception:
+                    os.remove(t["staged_path"])
+                except FileNotFoundError:
                     pass
+                except OSError as e:
+                    logging.warning("Failed to remove staged file: %s", e)
             if t.get("cli_event"):
                 t["cli_event"].set()
             return True
@@ -1212,7 +1138,7 @@ class AkitaZmodemMeshCore:
                 if now - self.transfers[tid]["last_act"] > self.timeout:
                     logging.warning(f"[Tx/Rx-{tid}] Timeout. Cancelling.")
                     self.cancel_transfer(tid)
-            await asyncio.sleep(5)
+            await asyncio.sleep(min(5, self.timeout))
 
     async def stop(self):
         self.running = False
@@ -1248,24 +1174,34 @@ async def send_control_command(config, command, transfer_id=None):
     request = {"command": command}
     if transfer_id is not None:
         request["id"] = transfer_id
+    writer = None
     try:
-        reader, writer = await asyncio.open_connection(host, port)
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), CONTROL_TIMEOUT_S)
         writer.write((json.dumps(request) + "\n").encode("utf-8"))
-        await writer.drain()
-        raw = await reader.readline()
-        writer.close()
-        try:
-            await writer.wait_closed()
-        except Exception:
-            pass
+        await asyncio.wait_for(writer.drain(), CONTROL_TIMEOUT_S)
+        raw = await asyncio.wait_for(reader.readline(), CONTROL_TIMEOUT_S)
         if not raw:
             return {"ok": False, "error": "control server closed without a response"}
-        return json.loads(raw.decode("utf-8"))
+        response = json.loads(raw.decode("utf-8"))
+        if not isinstance(response, dict) or not isinstance(response.get("ok"), bool):
+            raise ValueError("expected a JSON object with a boolean 'ok' field")
+        return response
+    except asyncio.TimeoutError:
+        return {"ok": False, "error": f"control server at {host}:{port} timed out"}
+    except ValueError as e:
+        return {"ok": False, "error": f"invalid control server response: {e}"}
     except OSError as e:
         return {"ok": False, "error": f"could not reach control server at {host}:{port}: {e}"}
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
 
 
-async def main():
+def _parse_args():
     parser = argparse.ArgumentParser(description="Akita-Zmodem-MeshCore")
     parser.add_argument(
         "--version",
@@ -1298,7 +1234,10 @@ async def main():
 
     p_recv = sub.add_parser("receive")
     p_recv.add_argument("path", help="Save path (directory or filename)")
-    p_recv.add_argument("--overwrite", action="store_true")
+    existing = p_recv.add_mutually_exclusive_group()
+    existing.add_argument("--overwrite", action="store_true", help="Replace existing files after receipt")
+    existing.add_argument("--resume", action="store_true",
+                          help="Continue a known partial file, trusting its existing bytes")
     p_recv.add_argument("--directory", action="store_true",
                         help="Force treat the destination as a directory")
 
@@ -1306,6 +1245,8 @@ async def main():
     sub.add_parser("cancel").add_argument("id", type=int)
 
     args = parser.parse_args()
+    if args.command == "receive" and args.resume and (args.directory or os.path.isdir(args.path)):
+        parser.error("--resume requires a file destination")
 
     overrides = {}
     if args.mesh_type:
@@ -1322,8 +1263,14 @@ async def main():
         overrides["control_host"] = args.control_host
     if args.control_port is not None:
         overrides["control_port"] = args.control_port
+    return args, overrides
 
+
+async def main():
+    args, overrides = _parse_args()
     app = AkitaZmodemMeshCore(overrides, config_file=args.config)
+    if args.command in ("send", "receive"):
+        app.auto_receive = False
 
     if args.command in ("status", "cancel"):
         response = await send_control_command(
@@ -1352,9 +1299,9 @@ async def main():
 
     # start background processors in all modes; send-only operations will
     # simply sit idle, but receive commands and the daemon depend on them.
-    asyncio.create_task(app._receive_loop_processor())
-    asyncio.create_task(app._timeout_check())
     await app.start_control_server()
+    background = [asyncio.create_task(app._receive_loop_processor()),
+                  asyncio.create_task(app._timeout_check())]
 
     cli_event = asyncio.Event()
 
@@ -1376,7 +1323,7 @@ async def main():
             if is_dir:
                 tid = await app.receive_directory(args.path, args.overwrite, cli_event)
             else:
-                tid = await app.receive_file(args.path, args.overwrite, cli_event)
+                tid = await app.receive_file(args.path, args.overwrite, cli_event, resume=args.resume)
             await cli_event.wait()
             return 0 if app._transfer_results.get(tid) else 1
 
@@ -1389,6 +1336,7 @@ async def main():
                         "Cannot create incoming_dir '%s': %s",
                         app.incoming_dir,
                         e)
+                    return 1
                 logging.info(
                     "Daemon listening. Auto-receive directory: %s "
                     "(Ctrl+C to stop)",
@@ -1402,8 +1350,11 @@ async def main():
                 await asyncio.sleep(1)
 
     except asyncio.CancelledError:
-        pass
+        return 1
     finally:
+        for task in background:
+            task.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
         await app.stop()
 
 
@@ -1415,6 +1366,9 @@ def main_entry():
     except ValueError as e:
         logging.error("%s", e)
         sys.exit(2)
+    except OSError as e:
+        logging.error("%s", e)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

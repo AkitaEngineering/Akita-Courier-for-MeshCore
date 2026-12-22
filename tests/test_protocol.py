@@ -139,3 +139,62 @@ def test_deframe_does_not_parse_frames_embedded_in_file_content():
     assert list(zm._deframe(buffer)) == []
     buffer.extend(packet[64:])
     assert list(zm._deframe(buffer)) == [packet[4:-4]]
+
+
+def test_resume_cannot_skip_unsent_blocks_after_handshake(tmp_path):
+    src = tmp_path / "source"
+    src.write_bytes(b"0123456789")
+    with src.open("rb") as f:
+        sender = zm.Sender(f, 4)
+        sender.get_next_packet()
+        sender.receive(zm._frame(b"A" + bytes(8)))
+        first = sender.get_next_packet()
+        sender.receive(zm._frame(b"R" + struct.pack("!Q", 9)))
+        assert sender.peek_retransmit() == first
+        assert sender.acked_offset == 0
+
+
+@pytest.mark.parametrize("new_data", [b"", b"longer"])
+def test_sender_rejects_size_change(tmp_path, new_data):
+    src = tmp_path / "source"
+    src.write_bytes(b"abc")
+    with src.open("rb") as f:
+        sender = zm.Sender(f, 4)
+        sender.get_next_packet()
+        sender.receive(zm._frame(b"A" + bytes(8)))
+        src.write_bytes(new_data)
+        with pytest.raises(OSError, match="size changed"):
+            sender.get_next_packet()
+
+
+def test_receiver_recovers_from_false_length_in_damaged_binary_data(tmp_path):
+    src = tmp_path / "source"
+    dst = tmp_path / "target"
+    src.write_bytes(bytes(256) + b"\x00\x00\xff\xffD" + b"o" * 256)
+    with src.open("rb") as f:
+        sender = zm.Sender(f, 1024)
+        receiver = zm.Receiver(dst)
+        sender.receive(receiver.receive(sender.get_next_packet()))
+        frame = sender.get_next_packet()
+        pieces = [frame[i:i + 64] for i in range(0, len(frame), 64)]
+        # A lost fragment leaves an apparent 65535-byte DATA header.
+        for piece in pieces[:1] + pieces[2:] + pieces:
+            sender.receive(receiver.receive(piece))
+        assert sender.acked_offset == src.stat().st_size
+        sender.receive(receiver.receive(sender.get_next_packet()))
+        assert sender.is_finished()
+    assert dst.read_bytes() == src.read_bytes()
+
+
+def test_sender_can_process_ack_after_incomplete_data_header(tmp_path):
+    src = tmp_path / "source"
+    src.write_bytes(b"data")
+    with src.open("rb") as f:
+        sender = zm.Sender(f)
+        sender.get_next_packet()
+        sender.receive(struct.pack("!I", 500) + b"D" + bytes(8))
+        sender.receive(zm._frame(b"A" + bytes(8)))
+        assert sender.state == "sending"
+        packet = sender.get_next_packet()
+        sender.receive(zm._frame(b"R" + bytes(8)))
+        assert sender.peek_retransmit() == packet

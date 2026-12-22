@@ -26,7 +26,7 @@ resumes are handled by `zmodem.py` shipped in this repository.
 > **MeshCore compatibility note:** companion `send_msg` is a UTF-8 text API.
 > Chunks are encoded as `AZM1:` plus base64. `mesh_packet_chunk_size` is the
 > binary size (including the 2-byte app-port header) **before** encoding and
-> must not exceed `129` bytes. MeshCore can also deliver duplicate control
+> must not exceed `114` bytes. MeshCore can also deliver duplicate control
 > frames via different routes; the built-in sender ignores stale duplicate
 > ACK/RESUME frames and waits for an ACK after each DATA block.
 ---
@@ -96,7 +96,7 @@ Sends a file or an entire directory to a specified destination node on the MeshC
 
 ```bash
 # Send a single file
-python akita_zmodem_meshcore.py send "!TargetNodeHexID" /path/to/my_document.txt
+python akita_zmodem_meshcore.py send "!aabbccdd" /path/to/my_document.txt
 
 # Send an entire directory
 python akita_zmodem_meshcore.py send "NodeB_Name" /path/to/my_project_folder
@@ -106,7 +106,7 @@ python akita_zmodem_meshcore.py send "NodeB_Name" /path/to/my_project_folder
 
 ---
 
-### 3. `receive <path> [--overwrite] [--directory]`
+### 3. `receive <path> [--overwrite | --resume] [--directory]`
 
 Prepares the utility to receive an incoming file or directory and save it to the specified local path.
 
@@ -114,7 +114,12 @@ Prepares the utility to receive an incoming file or directory and save it to the
   - For a single file: Full path (including filename) where the file will be saved.
   - For a directory: Path to the local directory where the received zipped contents will be extracted.
 
-- `--overwrite` (optional): Overwrites existing files or directories if present.
+- `--overwrite` replaces a single file once the incoming transfer completes.
+  For a directory, it allows extraction over existing files.
+- `--resume` continues a smaller, existing partial file at its current size.
+  Use it only when you know the partial file is from the same source.
+  The protocol does not verify the bytes already on disk. This option cannot
+  be combined with `--overwrite` or used with a directory.
 - `--directory` (optional): Force the given path to be considered a directory,
   even if it does not yet exist or does not have a recognizable extension.
 
@@ -175,14 +180,14 @@ associated resources over the local control socket.
 ## Development & Testing
 
 This project includes a fast unit test suite that runs locally and in CI. To run
-the tests locally, create and activate a virtual environment, install the
-development requirements and run `pytest`:
+the tests locally, install both the runtime and development requirements. The
+TCP integration test uses two simulated radios and the installed MeshCore client.
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
-pip install -r requirements-dev.txt
+pip install -r requirements.txt -r requirements-dev.txt
 pytest -v
 ```
 
@@ -227,7 +232,7 @@ Tips:
 - **Transfer IDs**: These are logged when a transfer starts and are required for `status` and `cancel` commands.
 
 - **Mesh Packet Size**: If you tune `mesh_packet_chunk_size`, keep it at or
-  below `129` bytes so the `AZM1`/base64 text body still fits a MeshCore
+  below `114` bytes so the `AZM1`/base64 text body still fits a MeshCore
   TXT_MSG.
 
 - **Flood Protection**: Keep `tx_delay_ms` at or above `min_tx_delay_ms` on

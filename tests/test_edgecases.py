@@ -189,6 +189,8 @@ async def test_send_directory_skips_symlinks(tmp_path):
     import zipfile
     with zipfile.ZipFile(called['zip'], 'r') as z:
         names = z.namelist()
+    import os
+    os.remove(called['zip'])
     assert 'link.txt' not in names
 
 
@@ -368,6 +370,7 @@ async def test_auto_receive_writes_to_incoming_dir(tmp_path):
     dest = incoming / "field-notes.txt"
     assert dest.exists()
     assert any(t["file"] == str(dest) for t in app.transfers.values())
+    await app.stop()
 
 
 @pytest.mark.asyncio

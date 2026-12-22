@@ -1,7 +1,7 @@
 {
     "zmodem_app_port": 2001,
     "chunk_size": 256,
-    "mesh_packet_chunk_size": 129,
+    "mesh_packet_chunk_size": 114,
     "timeout": 120,
     "retransmit_timeout_s": 8,
     "mesh_connection_type": "serial",

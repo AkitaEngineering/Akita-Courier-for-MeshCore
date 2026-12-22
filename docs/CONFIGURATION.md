@@ -1,10 +1,10 @@
 # Akita-Zmodem-MeshCore Configuration
 
-The Akita-Zmodem-MeshCore utility uses a JSON configuration file to manage its settings. By default the file is named `akita_zmodem_meshcore_config.json` and will be created with default values in the same directory as the script if it doesn't already exist.
+The Akita-Zmodem-MeshCore utility uses a JSON configuration file to manage its settings. By default the file is named `akita_zmodem_meshcore_config.json` and will be created with default values in the current working directory if it doesn't already exist.
 
 If you prefer to keep a configuration in a different location, the `--config` command‑line option lets you specify an alternate file path; the file will similarly be created if it is missing.
 
-You can also override several MeshCore connection parameters using command-line arguments.
+Invalid JSON stops the application with exit code `2` and leaves the file untouched. You can override MeshCore connection parameters using command-line arguments.
 
 ## Configuration File (`akita_zmodem_meshcore_config.json`)
 
@@ -21,15 +21,15 @@ Here's an explanation of each field in the configuration file:
     * **Valid range**: `1` to `4096`
     * **Default**: `256`
 
-* `"mesh_packet_chunk_size": 129`  
-    * **Description**: Binary size of one companion text message, including the prepended `zmodem_app_port` header, **before** `AZM1:` + base64 encoding. MeshCore `send_msg` carries UTF-8 text; a TXT_MSG body is at most 179 characters after radio overhead, so the largest safe binary chunk is 129 bytes. Values above that (including the old 184 default) are clamped with a warning.  
+* `"mesh_packet_chunk_size": 114`
+    * **Description**: Binary size of one companion text message, including the prepended `zmodem_app_port` header, **before** `AZM1:` + base64 encoding. MeshCore firmware limits direct text to 160 bytes. A 114-byte fragment encodes to 157 ASCII characters including the prefix. Larger values are clamped with a warning.
     * **Type**: Integer  
-    * **Valid range**: `18` to `129`
-    * **Default**: `129`
+    * **Valid range**: `18` to `114`
+    * **Default**: `114`
 
 * `"timeout": 120`
-    * **Description**: The duration (in seconds) of inactivity after which an ongoing transfer is considered timed-out and subsequently canceled. Activity is defined as successfully sending or receiving data chunks relevant to the Zmodem transfer.
-    * **Type**: Integer
+    * **Description**: Seconds to wait for progress before cancelling. Retransmissions and unrelated messages do not extend this timeout.
+    * **Type**: Integer or float
     * **Default**: `120`
 
 * `"retransmit_timeout_s": 8`
@@ -78,7 +78,7 @@ Here's an explanation of each field in the configuration file:
     * **Default**: `"incoming"`
 
 * `"allowed_senders": []`
-    * **Description**: If non-empty, only these MeshCore names or public-key prefixes may open a new inbound transfer. Acknowledgements for transfers you initiated are not filtered.
+    * **Description**: Applies to both the daemon and `receive`. Use exact contact names or public-key prefixes. Prefix a key with `!` to distinguish it from a name. Longer keys and names are matched against the contact list loaded on connection. Acknowledgements for outbound transfers are still accepted.
     * **Type**: List of strings
     * **Default**: `[]` (allow all)
 
@@ -134,7 +134,7 @@ You can override the MeshCore connection settings from the configuration file us
 If your config file specifies serial connection, but you want to use TCP for one run:
 
 ```bash
-python akita_zmodem_meshcore.py --mesh-type tcp --tcp-host 192.168.1.50 --tcp-port 6500 send "!NodeAlpha" /myfiles/data.bin
+python akita_zmodem_meshcore.py --mesh-type tcp --tcp-host 192.168.1.50 --tcp-port 6500 send "NodeAlpha" /myfiles/data.bin
 ```
 
 ## Examples: Real MeshCore Setups
@@ -151,7 +151,7 @@ local network and device.
     "mesh_serial_port": "/dev/ttyUSB0",
     "mesh_serial_baud": 115200,
     "zmodem_app_port": 2001,
-    "mesh_packet_chunk_size": 129
+    "mesh_packet_chunk_size": 114
 }
 ```
 
@@ -173,7 +173,7 @@ daemon on a gateway machine), use the TCP connection type:
     "mesh_tcp_host": "192.168.1.100",
     "mesh_tcp_port": 4403,
     "zmodem_app_port": 2001,
-    "mesh_packet_chunk_size": 129
+    "mesh_packet_chunk_size": 114
 }
 ```
 
@@ -217,8 +217,8 @@ start and enable the service.
 - TCP connection refused: verify the bridge/daemon is listening on the given
     host/port and there are no firewall rules blocking access.
 - Fragmentation or errors: reduce `mesh_packet_chunk_size` if your firmware
-    has a smaller TXT_MSG body than 179 characters. The default of 129 binary
-    bytes already encodes into a full-size MeshCore text message.
+    has a smaller TXT_MSG body than 160 characters. The default of 114 binary
+    bytes produces a 157-character MeshCore text message.
 
 
 This command will attempt to connect via TCP to 192.168.1.50 on port 6500, overriding any serial settings in `akita_zmodem_meshcore_config.json` for this specific execution.

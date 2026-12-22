@@ -20,7 +20,7 @@ Running tests (recommended workflow):
 python -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
-pip install -r requirements-dev.txt
+pip install -r requirements.txt -r requirements-dev.txt
 pytest -v
 ```
 
@@ -31,7 +31,7 @@ adjust timeouts via `--timeout=<seconds>` when invoking `pytest`.
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -r requirements.txt -r requirements-dev.txt
 pytest -q
 ```
 
@@ -51,7 +51,7 @@ This utility is designed for asynchronous operation, making it suitable for envi
 * **MeshCore Integration**: Talks to companion radios through `meshcore` 2.3.7 (`create_serial`/`create_tcp`, `subscribe`, `send_msg(dst, msg)`, auto-fetch, auto-reconnect). File bytes are sent as `AZM1:` + base64 because companion `send_msg` is a UTF-8 text API, not a raw radio payload API.
 * **Async I/O with asyncio**: Non‑blocking operations keep transfers responsive even on poor links.
 * **File & Directory Support**: Send files directly or zip directories on‑the‑fly; ZIPs are extracted by `receive --directory` after a successful transfer. Daemon mode saves the ZIP for later use.
-* **Chunk Header Handling**: Protocol frames are split into `mesh_packet_chunk_size` binary fragments (including a 2-byte app-port header), then encoded into a MeshCore text body. The default and maximum is `129` bytes so the encoded message fits a 179-character TXT_MSG.
+* **Chunk Header Handling**: Protocol frames are split into `mesh_packet_chunk_size` binary fragments (including a 2-byte app-port header), then encoded into a MeshCore text body. The default and maximum is `114` bytes. The resulting 157 ASCII characters fit within the [companion firmware text limit](https://github.com/meshcore-dev/MeshCore/blob/main/src/helpers/BaseChatMesh.h#L8).
 * **Configurable Timeouts**: Automatic cancellation of stalled transfers.
 * **JSON Configuration**: Tweak ports, chunk sizes, MeshCore connection params, and more via `akita_zmodem_meshcore_config.json` or CLI overrides.
 * **Robust CLI**: Commands (`send`, `receive`, `status`, `cancel`) either run as a one‑off or the script can operate as a long‑running daemon. Daemon mode auto-saves inbound files into `incoming_dir`.
@@ -89,18 +89,18 @@ Alternatively, from a checkout: `pip install -e .` (exposes the
 
 ## Configuration
 
-1.  **Generate Configuration File**: The configuration file `akita_zmodem_meshcore_config.json` will be created with default settings in the same directory as the script if it doesn't exist when you run a command that initializes the application.
+1.  **Generate Configuration File**: The configuration file `akita_zmodem_meshcore_config.json` will be created with default settings in the current working directory if it doesn't exist when you run a command that initializes the application.
     ```bash
     python akita_zmodem_meshcore.py status
     ```
 
 2.  **Edit Configuration**: Modify `akita_zmodem_meshcore_config.json` to suit your needs. Key settings include:
     * `zmodem_app_port`: An application-level port number used to distinguish Zmodem traffic over MeshCore.
-    * `mesh_packet_chunk_size`: Binary size of each mesh text message, including the 2-byte app-port header, before `AZM1`/base64 encoding. Valid range is `18` to `129`. Larger legacy values are clamped.
+    * `mesh_packet_chunk_size`: Binary size of each mesh text message, including the 2-byte app-port header, before `AZM1`/base64 encoding. Valid range is `18` to `114`. Larger legacy values are clamped.
     * `timeout`: Transfer timeout in seconds.
     * `tx_delay_ms`, `min_tx_delay_ms`: Packet pacing controls that help prevent radio saturation.
     * `max_consecutive_send_failures`, `max_inbound_queue`, `max_file_size_bytes`: Safety limits for failed sends, receive backlogs, and oversized transfers (enforced on send and receive; default 1 MiB).
-    * `auto_receive`, `incoming_dir`, `allowed_senders`: Daemon drop-box behaviour. Empty `allowed_senders` accepts every peer.
+    * `auto_receive` and `incoming_dir` control daemon reception. The `allowed_senders` list applies to both daemon and explicit receives. An empty list accepts every peer.
     * `mesh_connection_type`: How to connect to your MeshCore device (`serial` or `tcp`).
     * `mesh_serial_port`, `mesh_serial_baud`: Settings for serial connection.
     * `mesh_tcp_host`, `mesh_tcp_port`: Settings for TCP connection.
@@ -144,14 +144,17 @@ Send a file or directory:
 python akita_zmodem_meshcore.py send <destination_node_id> <path/to/file_or_dir>
 ```
 
-`<destination_node_id>`: String identifier for the target MeshCore node (e.g., !aabbccdd or a name your MeshCore setup recognizes).
+`<destination_node_id>`: Use the name or a unique key prefix of a contact stored on the radio (for example, `!aabbccdd`).
 
 Receive a file or directory:
 
 ```bash
-python akita_zmodem_meshcore.py receive <path/to/save_location> [--overwrite] [--directory]
+python akita_zmodem_meshcore.py receive <path/to/save_location> [--overwrite | --resume] [--directory]
 ```
 
+* `--overwrite` replaces an existing file after the transfer completes.
+* `--resume` continues a partial file. Only use it if the existing bytes
+  are a known prefix of the same source file.
 * `--directory` forces the path to be treated as a directory even if it does not
   yet exist or lacks a recognisable extension.  The utility will also infer
   directory mode automatically when the target already exists and is a
@@ -180,8 +183,8 @@ See `docs/USAGE.md` for detailed command explanations and examples.
 # Ensure your config file is set up or use CLI overrides for connection:
 # e.g., python akita_zmodem_meshcore.py --mesh-type serial --serial-port /dev/ttyUSB0
 
-# Send a file to node with ID "!TargetNodeHexID"
-python akita_zmodem_meshcore.py send "!TargetNodeHexID" my_document.txt
+# Send a file to node with ID "!aabbccdd"
+python akita_zmodem_meshcore.py send "!aabbccdd" my_document.txt
 
 # On Machine B (Receiver - daemon auto-receive):
 # Incoming files land in incoming/ using the advertised filename.

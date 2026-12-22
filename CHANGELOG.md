@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+- Limit binary fragments to 114 bytes to fit the companion firmware's
+  160-byte direct message limit. Load contacts on connection and distinguish
+  identical fragments sent in the same second.
+- Apply sender restrictions to explicit receives as well as the daemon.
+  Malformed configuration now stops startup without changing the file.
+- Make `receive --overwrite` replace the destination only after the last block
+  is received. Use `receive --resume` for a known partial file.
+- Recover after failed receiver replies, reject impossible frame lengths,
+  and let acknowledgements wake the sender immediately.
+- Check ZIP contents before extraction and clean up cancelled directory
+  transfers. Bound waits on the local control socket.
+- Exercise CLI transfers with the installed MeshCore client and simulated
+  TCP companion radios in CI.
 - Recover from failed sends and lost or duplicated data fragments; prevent
   stale ACKs, repeated STARTs, and premature ENDs from advancing or resetting
   transfers. Running receivers can repeat a lost final confirmation.

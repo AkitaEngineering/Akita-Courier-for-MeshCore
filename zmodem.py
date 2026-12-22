@@ -36,7 +36,22 @@ def _frame(payload: bytes) -> bytes:
     return length + payload + crc
 
 
-def _deframe(buffer: bytearray):
+def _plausible_header(buffer, pos, length, control_only, data_limit):
+    tp = buffer[pos + 4:pos + 5]
+    if tp in (_ACK, _RESUME):
+        return length == 9
+    if tp == _END:
+        return length == 1
+    if control_only:
+        return False
+    if tp == _DATA:
+        return length >= 9 and (data_limit is None or length - 9 <= data_limit)
+    if tp == _START and 11 <= length <= 11 + 65535:
+        return pos + 7 > len(buffer) or length == 11 + struct.unpack_from("!H", buffer, pos + 5)[0]
+    return False
+
+
+def _deframe(buffer: bytearray, *, control_only=False, data_limit=None):
     """Yield CRC-checked frames and recover after damaged fragments.
 
     Preserve a valid incomplete leading frame: binary file content may itself
@@ -52,11 +67,7 @@ def _deframe(buffer: bytearray):
             if pos + 4 == len(buffer):
                 pending = pos if pending is None else pending
                 break
-            tp = bytes(buffer[pos + 4:pos + 5])
-            if not ((tp == _START and length >= 11)
-                    or (tp == _DATA and length >= 9)
-                    or (tp in (_ACK, _RESUME) and length == 9)
-                    or (tp == _END and length == 1)):
+            if not _plausible_header(buffer, pos, length, control_only, data_limit):
                 continue
             end = pos + 4 + length
             if end + 4 > len(buffer):
@@ -83,11 +94,11 @@ def _deframe(buffer: bytearray):
             break
 
 
-def parse_start_header(data: bytes):
+def parse_start_header(data: bytes, *, verify_crc=False):
     """Return ``(filename, size)`` if *data* begins with a START frame.
 
-    The 4-byte CRC at the end of the frame is not required; only the
-    filename and filesize fields need to be present.
+    Set verify_crc when accepting a new transfer. Header-only inspection
+    is also supported for callers that have not received the trailer yet.
     """
     if not data or len(data) < 7:
         return None
@@ -99,6 +110,10 @@ def parse_start_header(data: bytes):
         return None
     if len(data) < 7 + name_len + 8:
         return None
+    if verify_crc:
+        end = 4 + frame_len
+        if len(data) < end + 4 or zlib.crc32(data[4:end]) != struct.unpack_from("!I", data, end)[0]:
+            return None
     try:
         filename = data[7:7 + name_len].decode("utf-8")
     except UnicodeDecodeError:
@@ -156,14 +171,12 @@ class Sender:
             return self._emit(_frame(payload))
         if self.state == 'sending':
             # ensure file position matches current offset
-            try:
-                self.fobj.seek(self.offset)
-            except OSError as e:
-                logging.warning(
-                    "Sender: seek failed at offset %s: %s", self.offset, e)
-                return b""
-            data = self.fobj.read(self.chunk_size)
-            if not data:
+            self.fobj.seek(self.offset)
+            remaining = self.filesize - self.offset
+            data = self.fobj.read(min(self.chunk_size, remaining + 1))
+            if len(data) > remaining or (remaining and not data):
+                raise OSError("File size changed during transfer")
+            if not remaining:
                 self.state = 'waiting_end_ack'
                 return self._emit(_frame(_END))
             payload = _DATA + struct.pack("!Q", self.offset) + data
@@ -180,7 +193,7 @@ class Sender:
             return b""
         self._inbuf.extend(data)
         out = b""
-        for payload in _deframe(self._inbuf):
+        for payload in _deframe(self._inbuf, control_only=True):
             tp = payload[:1]
             if tp == _ACK:
                 self._on_ack(payload)
@@ -191,12 +204,6 @@ class Sender:
                 self._finished = True
             # other control frames ignored
         return out
-
-    def _seek_to(self, offset):
-        try:
-            self.fobj.seek(offset)
-        except OSError as e:
-            logging.warning("Sender: seek failed at offset %s: %s", offset, e)
 
     def _on_ack(self, payload):
         if len(payload) != 9 or self.state != 'waiting_ack':
@@ -218,16 +225,16 @@ class Sender:
             return
         off = struct.unpack("!Q", payload[1:9])[0]
         # Reject invalid offsets and requests older than confirmed progress.
-        if off > self.filesize:
+        # Only the initial START negotiation can skip a pre-existing prefix.
+        if off > self.filesize or (self.offset and off > self.offset):
             return
-        if off < self.acked_offset:
+        if off < self.acked_offset or (self.offset and off == self.acked_offset):
             logging.debug(
                 "Sender.receive: stale RESUME ignored (off=%d acked=%d)",
                 off, self.acked_offset)
             return
         self.acked_offset = off
         self.offset = off
-        self._seek_to(off)
         self.state = 'sending'
 
 
@@ -262,7 +269,7 @@ class Receiver:
             return b""
         self._inbuf.extend(data)
         out = b""
-        for payload in _deframe(self._inbuf):
+        for payload in _deframe(self._inbuf, data_limit=self.expected_size):
             tp = payload[:1]
             if tp == _START:
                 out += self._on_start(payload)
@@ -273,13 +280,6 @@ class Receiver:
             elif payload == _END and self.state == 'done':
                 out += _frame(_END)
         return out
-
-    def _target_name(self):
-        if self.filepath:
-            return self.filepath
-        if self.fobj and hasattr(self.fobj, 'name'):
-            return self.fobj.name
-        return None
 
     def _close_fobj(self):
         if not self.fobj:
@@ -312,39 +312,20 @@ class Receiver:
             return b""
         self.filename = filename
         self.expected_size = size
-        target_name = self._target_name()
-        existing = 0
-        if target_name:
-            try:
-                existing = os.path.getsize(target_name)
-            except OSError:
-                existing = 0
-
-        if existing and existing < size:
-            self.offset = existing
-            if target_name:
-                self._close_fobj()
-                self.fobj = open(target_name, 'ab')
-            elif self.fobj:
-                try:
-                    self.fobj.seek(self.offset)
-                except OSError as e:
-                    logging.warning("Receiver: seek failed: %s", e)
-            self.state = 'receiving'
-            return _frame(_RESUME + struct.pack("!Q", self.offset))
-
-        if target_name:
-            self._close_fobj()
-            self.fobj = open(target_name, 'wb')
-        elif self.fobj:
-            try:
+        # Keep caller-supplied handles open. Reopening by name would lose
+        # exclusive creation and could switch to a different file.
+        if self.filepath:
+            self.fobj = open(self.filepath, "ab")
+        if self.fobj.seekable():
+            existing = self.fobj.seek(0, os.SEEK_END)
+            if existing and existing < size:
+                self.offset = existing
+            else:
                 self.fobj.seek(0)
                 self.fobj.truncate(0)
-            except OSError as e:
-                logging.warning("Receiver: truncate failed: %s", e)
-        self.offset = 0
         self.state = 'receiving'
-        return _frame(_ACK + struct.pack("!Q", self.offset))
+        response = _RESUME if self.offset else _ACK
+        return _frame(response + struct.pack("!Q", self.offset))
 
     def _on_data(self, payload):
         if len(payload) < 9:
@@ -356,14 +337,8 @@ class Receiver:
             return _frame(_RESUME + struct.pack("!Q", self.offset))
         if off != self.offset:
             return _frame(_RESUME + struct.pack("!Q", self.offset))
-        if self.fobj is None:
-            if not self.filepath:
-                return _frame(_RESUME + struct.pack("!Q", self.offset))
-            try:
-                self.fobj = open(self.filepath, 'ab')
-            except OSError:
-                return _frame(_RESUME + struct.pack("!Q", self.offset))
-        self.fobj.write(chunk)
+        if self.fobj.write(chunk) != len(chunk):
+            raise OSError("Incomplete file write")
         self.fobj.flush()
         self.offset += len(chunk)
         return _frame(_ACK + struct.pack("!Q", self.offset))
@@ -371,6 +346,8 @@ class Receiver:
     def _on_end(self):
         if self.expected_size is not None and self.offset != self.expected_size:
             return _frame(_RESUME + struct.pack("!Q", self.offset))
+        if self.fobj:
+            self.fobj.close()
+            self.fobj = None
         self.state = 'done'
-        self._close_fobj()
         return _frame(_END)

@@ -4,18 +4,17 @@ Companion ``send_msg`` takes a UTF-8 text body, not raw radio bytes. File
 chunks are therefore framed as ``AZM1:`` plus base64 so they survive that
 API and stay distinguishable from ordinary chat.
 
-MeshCore TXT_MSG radio payloads are at most 184 bytes. Timestamp (4) and
-the extra/flags byte (1) leave 179 characters for text.
+The companion firmware checks the UTF-8 text against MAX_TEXT_LEN in
+src/helpers/BaseChatMesh.h (10 blocks of 16 bytes). The encoded body is ASCII.
 """
 
 import base64
 import os
+import re
 import struct
 
 AZM_PREFIX = "AZM1:"
-MESHCORE_MAX_PACKET_PAYLOAD = 184
-MESHCORE_TXT_OVERHEAD = 5  # uint32 timestamp + extra byte
-MESHCORE_MAX_TEXT_CHARS = MESHCORE_MAX_PACKET_PAYLOAD - MESHCORE_TXT_OVERHEAD
+MESHCORE_MAX_TEXT_CHARS = 160
 APP_PORT_HEADER_FORMAT = "!H"
 APP_PORT_HEADER_SIZE = struct.calcsize(APP_PORT_HEADER_FORMAT)
 
@@ -60,13 +59,10 @@ def parse_inbound_event(event):
     if not isinstance(payload, dict):
         return None
 
-    src = (
-        payload.get("pubkey_prefix")
-        or payload.get("from")
-        or payload.get("from_num")
-        or "unknown"
-    )
-    src = str(src)
+    src = payload.get("pubkey_prefix") or payload.get("from") or payload.get("from_num")
+    if src is None or not str(src).strip():
+        return None
+    src = str(src).strip()
 
     text = payload.get("text")
     if isinstance(text, str):
@@ -94,20 +90,20 @@ def is_command_error(result, error_type):
 
 def resolve_destination(mesh, dest):
     """Map a name, ``!``-prefixed id, or key prefix to a MeshCore contact."""
-    if not dest or mesh is None:
+    if not isinstance(dest, str) or not dest or mesh is None:
         return dest
+    key = dest.removeprefix("!")
     getter = getattr(mesh, "get_contact_by_name", None)
-    if callable(getter):
+    if callable(getter) and key == dest:
         contact = getter(dest)
         if contact:
             return contact
-    key = dest[1:] if isinstance(dest, str) and dest.startswith("!") else dest
     prefix_getter = getattr(mesh, "get_contact_by_key_prefix", None)
     if callable(prefix_getter) and key:
         contact = prefix_getter(key)
         if contact:
             return contact
-    return dest
+    return key
 
 
 def sanitize_filename(name):
@@ -119,6 +115,10 @@ def sanitize_filename(name):
     return name
 
 
+def _is_hex(value):
+    return re.fullmatch(r"[0-9a-f]+", value) is not None
+
+
 def peer_matches(stored, src):
     """True if an inbound pubkey prefix/name refers to *stored* destination."""
     if stored is None or src is None:
@@ -126,32 +126,37 @@ def peer_matches(stored, src):
     src = str(src).lstrip("!").lower()
     if not src:
         return False
-    candidates = []
     if isinstance(stored, dict):
-        for key in ("public_key", "public_key_hex", "adv_name", "name"):
-            val = stored.get(key)
-            if val:
-                candidates.append(str(val))
-    else:
-        candidates.append(str(stored))
-    for token in candidates:
-        token = token.lstrip("!").lower()
-        if token and (src == token or src.startswith(token)
-                      or token.startswith(src)):
-            return True
-    return False
+        key = stored.get("public_key") or stored.get("public_key_hex")
+        if key and _is_hex(src):
+            return str(key).lower().startswith(src)
+        return any(src == str(stored.get(field, "")).lower() for field in ("adv_name", "name"))
+    token = str(stored).lstrip("!").lower()
+    return src == token or (_is_hex(src) and _is_hex(token)
+                            and (src.startswith(token) or token.startswith(src)))
 
 
-def sender_is_allowed(src, allowed_senders):
-    if not allowed_senders:
-        return True
-    src = str(src).lstrip("!").lower()
+def sender_is_allowed(src, allowed_senders, mesh=None):
+    """Match complete names or configured prefixes of the incoming public key."""
+    if src is None:
+        return False
+    src = str(src).strip().lstrip("!").lower()
     if not src:
         return False
+    if not allowed_senders:
+        return True
+    # The companion supplies only the first six bytes in inbound messages.
+    # Consult its contact list for names and longer configured keys.
+    lookup = getattr(mesh, "get_contact_by_key_prefix", None)
+    contact = lookup(src) if callable(lookup) and _is_hex(src) else None
+    key = str(contact.get("public_key", "")).lower() if contact else src
+    name = str(contact.get("adv_name", "")).lower() if contact else ""
     for allowed in allowed_senders:
-        token = str(allowed).lstrip("!").lower()
+        token = str(allowed).strip().lstrip("!").lower()
         if not token:
             continue
-        if src == token or src.startswith(token) or token.startswith(src):
+        if src == token or (not allowed.startswith("!") and name == token):
+            return True
+        if _is_hex(token) and _is_hex(key) and key.startswith(token):
             return True
     return False
