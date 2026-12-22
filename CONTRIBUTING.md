@@ -1,61 +1,60 @@
-# Contributing to Akita-Zmodem-MeshCore
+# Contributing to Akita Courier for MeshCore
 
-Thank you for considering contributing to Akita-Zmodem-MeshCore! We welcome your help to improve this utility. Your contributions can make this tool more robust, feature-rich, and easier to use for everyone.
+## Report a problem or suggest a change
 
-## How to Contribute
+Open an [issue](https://github.com/AkitaEngineering/Akita-Courier-for-MeshCore/issues)
+with the commands that reproduce the problem, the expected result and what
+happened. Include your OS, Python version, `meshcore-courier --version`,
+`python -m pip show meshcore tqdm`, radio firmware and connection type.
+For transfer failures, include relevant output from both stations. Remove
+private filenames, addresses and contact information from logs and screenshots.
 
-We encourage contributions in various forms:
+For a new feature, describe the field workflow it would support. Documentation
+corrections and tested examples are welcome.
 
-* **Reporting Bugs**: If you encounter a bug, please open an issue on the GitHub repository. To help us understand and reproduce the issue, please include:
-    * A clear and descriptive title.
-    * Detailed steps to reproduce the bug.
-    * What you expected to happen and what actually happened.
-    * Your operating system, Python version.
-    * Versions of key libraries (`meshcore`, `zmodem`, `tqdm`).
-    * Any relevant console output, logs (especially with debug logging if possible), or error messages.
-    * Screenshots or screencasts if they help illustrate the problem.
+## Set up a development checkout
 
-* **Suggesting Enhancements**: If you have an idea for a new feature, an improvement to an existing one, or a change in behavior, please open an issue to discuss it first. This allows us to align on the proposal before significant development work is done.
+Use Python 3.10 or newer. If you work from a fork, substitute your fork's URL.
 
-* **Documentation Improvements**: Clear documentation is crucial. If you find areas in the README, usage guides, or code comments that could be improved, please don't hesitate to suggest changes or submit a pull request.
+```bash
+git clone https://github.com/AkitaEngineering/Akita-Courier-for-MeshCore.git
+cd Akita-Courier-for-MeshCore
+git switch -c improve-status-reporting
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+meshcore-courier --version
+```
 
-* **Code Contributions (Pull Requests)**:
-    1.  **Fork the Repository**: Start by forking the official `Akita-Zmodem-MeshCore` repository to your own GitHub account.
-    2.  **Create a Branch**: Create a new branch in your fork for your feature or bug fix. Use a descriptive name (e.g., `git checkout -b feature/improve-status-reporting` or `fix/timeout-handling-bug`).
-    3.  **Make Your Changes**: Write your code, ensuring it adheres to the general style and structure of the existing codebase.
-    4.  **Write Clear Code**: Aim for readable and maintainable code. Add comments for complex logic or non-obvious decisions.
-    5.  **Test Thoroughly**: Test your changes in a realistic environment, considering different use cases and potential edge cases. If possible, write unit tests for new functionality.
-    6.  **Update Documentation**: If your changes affect usage, configuration, or add new features, please update the relevant documentation files (`README.md`, `docs/USAGE.md`, `docs/CONFIGURATION.md`).
-    7.  **Commit Your Changes**: Use clear and concise commit messages that explain the "why" behind your changes.
-    8.  **Push to Your Fork**: Push your branch to your forked repository on GitHub.
-    9.  **Open a Pull Request**: Navigate to the original `Akita-Zmodem-MeshCore` repository and open a pull request from your branch. Provide a clear description of your changes in the pull request.
+On Windows, activate the environment with `.venv\Scripts\Activate.ps1`
+in PowerShell.
 
-## Development Setup
+## Run the checks
 
-1.  Clone your fork: `git clone https://github.com/YOUR_USERNAME/Akita-Zmodem-MeshCore.git`
-2.  Navigate to the project directory: `cd Akita-Zmodem-MeshCore`
-3.  It's highly recommended to use a Python virtual environment:
-    ```bash
-    python -m venv venv
-    source venv/bin/activate  # On Windows: venv\Scripts\activate
-    ```
-4.  Install dependencies, including any development tools:
-    ```bash
-    pip install -r requirements.txt
-    # pip install black flake8 # For linting and formatting (optional, but good practice)
-    ```
+```bash
+python -m flake8 .
+python -m pytest -q --timeout=10
+```
 
-## Coding Style and Conventions
+CI runs these checks on Python 3.10 and 3.12. The test suite uses temporary
+configurations. [The companion integration test](tests/test_companion.py)
+runs two CLI processes against the installed MeshCore client and two
+simulated radios over local TCP. You can run it separately with
+`python -m pytest -v tests/test_companion.py`.
 
-* **PEP 8**: Please follow the PEP 8 style guide for Python code. Most IDEs can help with this. Using a linter like `flake8` and a formatter like `black` is encouraged.
-* **Async/Await**: Use `async` and `await` correctly for non-blocking I/O operations.
-* **Error Handling**: Implement robust error handling using `try...except` blocks where appropriate. Log errors effectively.
-* **Comments**: Add comments to explain complex sections of code, assumptions made, or the purpose of functions and classes.
-* **Modularity**: Keep functions and classes focused on specific tasks.
+## Submit a pull request
 
-## Issue Tracker and Communication
+- Follow PEP 8 and keep blocking file operations off the asyncio event loop.
+- Put CLI and application changes in [akita_courier_meshcore.py](akita_courier_meshcore.py),
+  frame handling in [courier_protocol.py](courier_protocol.py) and MeshCore
+  message encoding in [mesh_transport.py](mesh_transport.py).
+- Add tests for behavior changes. Include coverage for existing configurations
+  and peers if you change settings or the radio format.
+- Keep the [README](README.md), [usage guide](docs/USAGE.md),
+  [configuration guide](docs/CONFIGURATION.md) and
+  [example settings](akita_courier_meshcore_config.json.example) in sync.
+  Use sample data for screenshots and identify simulated connections.
+- Push the branch and open a [pull request](https://github.com/AkitaEngineering/Akita-Courier-for-MeshCore/pulls).
+  Describe the change, the checks you ran and any hardware you used.
 
-* Use the GitHub issue tracker for all bug reports and feature requests.
-* Be respectful and constructive in all communications.
-
-Thank you for contributing to Akita-Zmodem-MeshCore!
+See the [project license notice](LICENSE_NOTICE.md) and [GPLv3 text](LICENSE).

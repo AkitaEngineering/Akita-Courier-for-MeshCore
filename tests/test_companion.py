@@ -92,7 +92,7 @@ async def test_cli_through_meshcore_tcp(tmp_path, resume):
             "control_port": 0, "tx_delay_ms": 0, "allow_unsafe_tx_delay": True,
             "timeout": 3, "allowed_senders": ["Field"], "chunk_size": 1024,
         }))
-        script = Path(__file__).resolve().parents[1] / "akita_zmodem_meshcore.py"
+        script = Path(__file__).resolve().parents[1] / "akita_courier_meshcore.py"
         process = await asyncio.create_subprocess_exec(
             sys.executable, str(script), "--config", str(config), *args,
             cwd=tmp_path, stderr=asyncio.subprocess.PIPE)

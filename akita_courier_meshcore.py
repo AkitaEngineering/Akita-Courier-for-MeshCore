@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
+"""Akita Courier for MeshCore sends and receives files through companion radios."""
+
 import tempfile
 import atexit
-import zmodem
 import asyncio
 import logging
 import os
@@ -17,6 +18,7 @@ import inspect
 import math
 from contextlib import contextmanager
 
+import courier_protocol
 from mesh_transport import (
     MESHCORE_MAX_BINARY_CHUNK,
     encode_mesh_message,
@@ -29,6 +31,7 @@ from mesh_transport import (
 )
 
 __version__ = "1.0.0"
+PRODUCT_NAME = "Akita Courier for MeshCore"
 
 # -----------------------------------------------------------------------------
 # Dependency Validation
@@ -113,8 +116,9 @@ except Exception:
 # -----------------------------------------------------------------------------
 # Configuration & Constants
 # -----------------------------------------------------------------------------
-CONFIG_FILE = "akita_zmodem_meshcore_config.json"
-MAX_ZMODEM_CHUNK_SIZE = 4096
+CONFIG_FILE = "akita_courier_meshcore_config.json"
+LEGACY_CONFIG_FILE = "akita_zmodem_meshcore_config.json"
+MAX_PROTOCOL_CHUNK_SIZE = 4096
 APP_PORT_HEADER_FORMAT = "!H"
 APP_PORT_HEADER_SIZE = struct.calcsize(APP_PORT_HEADER_FORMAT)
 MIN_MESH_PACKET_CHUNK_SIZE = APP_PORT_HEADER_SIZE + 16
@@ -122,7 +126,7 @@ DEFAULT_INCOMING_DIR = "incoming"
 DEFAULT_MAX_FILE_SIZE_BYTES = 1048576
 CONTROL_TIMEOUT_S = 5
 DEFAULT_CONFIG = {
-    "zmodem_app_port": 2001,
+    "courier_app_port": 2001,
     # Internal protocol data block size. Mesh packets are still fragmented
     # further according to "mesh_packet_chunk_size".
     "chunk_size": 256,
@@ -150,15 +154,6 @@ DEFAULT_CONFIG = {
 }
 
 # -----------------------------------------------------------------------------
-# Logging
-# -----------------------------------------------------------------------------
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    datefmt='%H:%M:%S'
-)
-
-# -----------------------------------------------------------------------------
 # Helpers
 # -----------------------------------------------------------------------------
 
@@ -171,12 +166,19 @@ def load_config(config_file: str = None, *, strict=False):
     """
     if config_file is None:
         config_file = CONFIG_FILE
+        # Keep existing radio settings and sender restrictions on upgrade.
+        legacy = os.path.join(os.path.dirname(CONFIG_FILE), LEGACY_CONFIG_FILE)
+        if not os.path.lexists(config_file) and os.path.lexists(legacy):
+            config_file = legacy
+            logging.info("Using existing configuration %s", legacy)
 
     try:
         with open(config_file, "r", encoding="utf-8") as f:
             loaded = json.load(f)
             if not isinstance(loaded, dict):
                 raise ValueError("Configuration must be a JSON object")
+            if "zmodem_app_port" in loaded:
+                loaded.setdefault("courier_app_port", loaded.pop("zmodem_app_port"))
             cfg = DEFAULT_CONFIG.copy()
             cfg.update(loaded)
             return cfg
@@ -203,7 +205,7 @@ def load_config(config_file: str = None, *, strict=False):
 # here primarily for backward compatibility with external code or tests that
 # import them directly.
 config_data = None
-ZMODEM_APP_PORT = None
+COURIER_APP_PORT = None
 MESH_PACKET_CHUNK_SIZE = None
 TIMEOUT = None
 TX_DELAY_S = None
@@ -310,7 +312,7 @@ def _safe_extract_zip(
 # -----------------------------------------------------------------------------
 
 
-class AkitaZmodemMeshCore:
+class AkitaCourierMeshCore:
     def __init__(self, cli_config_overrides=None, config_file: str = None):
         self.mesh = None
         self.transfers = {}
@@ -336,8 +338,8 @@ class AkitaZmodemMeshCore:
                 DEFAULT_CONFIG["max_inbound_queue"]))
 
         # compute frequently-used values once per instance
-        self.zmodem_app_port = self.app_config.get(
-            "zmodem_app_port", DEFAULT_CONFIG["zmodem_app_port"])
+        self.courier_app_port = self.app_config.get(
+            "courier_app_port", DEFAULT_CONFIG["courier_app_port"])
         self.mesh_packet_chunk_size = self.app_config.get(
             "mesh_packet_chunk_size", DEFAULT_CONFIG["mesh_packet_chunk_size"])
         self.timeout = self.app_config.get(
@@ -360,9 +362,9 @@ class AkitaZmodemMeshCore:
                 "allowed_senders", DEFAULT_CONFIG["allowed_senders"]) or [])
 
         # update module globals so tests relying on them remain valid
-        global config_data, ZMODEM_APP_PORT, MESH_PACKET_CHUNK_SIZE, TIMEOUT, TX_DELAY_S
+        global config_data, COURIER_APP_PORT, MESH_PACKET_CHUNK_SIZE, TIMEOUT, TX_DELAY_S
         config_data = base
-        ZMODEM_APP_PORT = self.zmodem_app_port
+        COURIER_APP_PORT = self.courier_app_port
         MESH_PACKET_CHUNK_SIZE = self.mesh_packet_chunk_size
         TIMEOUT = self.timeout
         TX_DELAY_S = self.tx_delay_s
@@ -393,7 +395,7 @@ class AkitaZmodemMeshCore:
             "max_file_size_bytes",
         )
         fields = [
-            ("zmodem_app_port", int),
+            ("courier_app_port", int),
             ("chunk_size", int),
             ("mesh_packet_chunk_size", int),
             ("timeout", (int, float)),
@@ -416,9 +418,9 @@ class AkitaZmodemMeshCore:
             if key in non_negatives and val < 0:
                 raise ValueError(f"{key} must be zero or positive")
 
-        app_port = self.app_config.get("zmodem_app_port")
+        app_port = self.app_config.get("courier_app_port")
         if app_port is not None and not 0 <= app_port <= 65535:
-            raise ValueError("zmodem_app_port must be between 0 and 65535")
+            raise ValueError("courier_app_port must be between 0 and 65535")
 
         tcp_port = self.app_config.get("mesh_tcp_port")
         if tcp_port is not None and not 1 <= tcp_port <= 65535:
@@ -442,9 +444,9 @@ class AkitaZmodemMeshCore:
 
         protocol_chunk_size = self.app_config.get("chunk_size")
         if protocol_chunk_size is not None:
-            if protocol_chunk_size > MAX_ZMODEM_CHUNK_SIZE:
+            if protocol_chunk_size > MAX_PROTOCOL_CHUNK_SIZE:
                 raise ValueError(
-                    f"chunk_size must be <= {MAX_ZMODEM_CHUNK_SIZE}")
+                    f"chunk_size must be <= {MAX_PROTOCOL_CHUNK_SIZE}")
 
         mesh_chunk_size = self.app_config.get("mesh_packet_chunk_size")
         if mesh_chunk_size is not None:
@@ -516,11 +518,11 @@ class AkitaZmodemMeshCore:
         ]
         return {"ok": True, "transfers": transfers}
 
-    def _looks_like_zmodem_start(self, data):
+    def _looks_like_start_frame(self, data):
         if len(data) < 7:
             return False
         frame_len = struct.unpack("!I", data[:4])[0]
-        if frame_len > zmodem.MAX_FRAME_PAYLOAD:
+        if frame_len > courier_protocol.MAX_FRAME_PAYLOAD:
             return False
         if data[4:5] != b"S":
             return False
@@ -600,18 +602,18 @@ class AkitaZmodemMeshCore:
             if conn_type == "serial":
                 port = self.app_config.get("mesh_serial_port")
                 baud = self.app_config.get("mesh_serial_baud")
-                logging.info(f"Connecting Serial: {port} @ {baud}")
+                logging.info("Connecting to %s at %s baud", port, baud)
                 self.mesh = await MeshCore.create_serial(
                     port, baudrate=baud, auto_reconnect=True)
             elif conn_type == "tcp":
                 host = self.app_config.get("mesh_tcp_host")
                 port = self.app_config.get("mesh_tcp_port")
-                logging.info(f"Connecting TCP: {host}:{port}")
+                logging.info("Connecting to %s:%s over TCP", host, port)
                 self.mesh = await MeshCore.create_tcp(
                     host, port, auto_reconnect=True)
 
             if self.mesh:
-                logging.info("Connected to MeshCore Network.")
+                logging.info("Connected to the MeshCore companion.")
                 send_msg = getattr(getattr(self.mesh, "commands", None), "send_msg", None)
                 self._supports_attempt = bool(
                     send_msg and {"timestamp", "attempt"} <= inspect.signature(send_msg).parameters.keys())
@@ -681,7 +683,7 @@ class AkitaZmodemMeshCore:
             await self._send_packet_chunks_locked(dest, packet)
 
     async def _send_packet_chunks_locked(self, dest, packet):
-        header = struct.pack(APP_PORT_HEADER_FORMAT, self.zmodem_app_port)
+        header = struct.pack(APP_PORT_HEADER_FORMAT, self.courier_app_port)
         remaining = packet
         max_payload = self.mesh_packet_chunk_size - len(header)
         if max_payload <= 0:
@@ -712,7 +714,7 @@ class AkitaZmodemMeshCore:
             if self.max_file_size_bytes and fsize > self.max_file_size_bytes:
                 raise ValueError(f"File too large: {fsize:,} bytes exceeds max_file_size_bytes")
             checksum = await asyncio.to_thread(calculate_md5, filepath)
-            sender = await asyncio.to_thread(zmodem.Sender, sync_f, self.app_config["chunk_size"])
+            sender = await asyncio.to_thread(courier_protocol.Sender, sync_f, self.app_config["chunk_size"])
             if getattr(sender, "filesize", fsize) != fsize:
                 raise ValueError("File size changed while preparing transfer")
             peer = dest.get("public_key", dest_node) if isinstance(dest, dict) else dest
@@ -735,7 +737,8 @@ class AkitaZmodemMeshCore:
             return None
 
         tid = self.generate_transfer_id()
-        logging.info(f"[Tx-{tid}] File: {os.path.basename(filepath)} | Size: {fsize:,} bytes | MD5: {checksum}")
+        logging.info(f"[Tx-{tid}] Sending {os.path.basename(filepath)} ({fsize:,} bytes) to {dest_node}")
+        logging.info(f"[Tx-{tid}] MD5: {checksum}")
         self.transfers[tid] = {
             "state": "sending", "sender": sender, "sync_f": sync_f,
             "file": filepath, "dest": dest_node,
@@ -764,6 +767,9 @@ class AkitaZmodemMeshCore:
                 if pbar and t["bytes"] > pbar.n:
                     pbar.update(t["bytes"] - pbar.n)
                 if sender.is_finished():
+                    if pbar is not None:
+                        pbar.close()
+                        pbar = None
                     logging.info("[Tx-%s] Transfer complete.", tid)
                     t["state"] = "completed"
                     break
@@ -839,11 +845,11 @@ class AkitaZmodemMeshCore:
             "last_act": time.time(), "bytes": 0,
             "cli_event": cli_event
         }
-        logging.info(f"[Rx-{tid}] Listening... Destination: {filepath}")
+        logging.info(f"[Rx-{tid}] Waiting to receive {filepath}")
         return tid
 
     async def _receive_loop_processor(self):
-        logging.info("Daemon: Packet Listener Active")
+        logging.info("Courier is listening for MeshCore messages.")
         while self.running:
             try:
                 item = await asyncio.wait_for(self._mesh_receive_queue.get(), timeout=1.0)
@@ -855,9 +861,9 @@ class AkitaZmodemMeshCore:
 
                 port = struct.unpack(APP_PORT_HEADER_FORMAT,
                                      data[:APP_PORT_HEADER_SIZE])[0]
-                if port == self.zmodem_app_port:
+                if port == self.courier_app_port:
                     # strip header and deliver to protocol handler
-                    await self._handle_zmodem_data(src, data[APP_PORT_HEADER_SIZE:])
+                    await self._handle_protocol_data(src, data[APP_PORT_HEADER_SIZE:])
 
             except asyncio.TimeoutError:
                 pass
@@ -900,7 +906,7 @@ class AkitaZmodemMeshCore:
                 raise ValueError("Partial file changed while waiting for the transfer")
             if current.st_size >= incoming_size:
                 raise ValueError("Partial file must be smaller than the incoming file")
-        receiver = zmodem.Receiver(handle)
+        receiver = courier_protocol.Receiver(handle)
         receiver.max_file_size = self.max_file_size_bytes
         t.update(dest=src, state="receiving", receiver=receiver, last_act=time.time())
 
@@ -909,9 +915,9 @@ class AkitaZmodemMeshCore:
         active = self._active_transfer(src)
         if active is not None:
             return active
-        if not self._looks_like_zmodem_start(data) or not sender_is_allowed(src, self.allowed_senders, self.mesh):
+        if not self._looks_like_start_frame(data) or not sender_is_allowed(src, self.allowed_senders, self.mesh):
             return None
-        parser = getattr(zmodem, "parse_start_header", None)
+        parser = getattr(courier_protocol, "parse_start_header", None)
         info = parser(data, verify_crc=True) if parser else (None, 0)
         if info is None:
             return None
@@ -945,7 +951,7 @@ class AkitaZmodemMeshCore:
     async def _handle_receiving(self, tid, t, data):
         receiver = t["receiver"]
         logging.debug(f"[Rx-{tid}] delivering {len(data)} bytes to receiver")
-        if t.get("end_pending") and data != zmodem._frame(b'E'):
+        if t.get("end_pending") and data != courier_protocol._frame(b'E'):
             return
         resp = await asyncio.to_thread(receiver.receive, data)
         if tid not in self.transfers:
@@ -986,7 +992,8 @@ class AkitaZmodemMeshCore:
                 self._completed_receivers.pop(next(iter(self._completed_receivers)))
             self._completed_receivers[t["dest"]] = (time.time(), receiver)
             checksum = await asyncio.to_thread(calculate_md5, t["file"])
-            logging.info(f"[Rx-{tid}] File Saved. MD5: {checksum}")
+            logging.info(f"[Rx-{tid}] Saved {t['file']} ({t['bytes']:,} bytes)")
+            logging.info(f"[Rx-{tid}] MD5: {checksum}")
             t["state"] = "completed"
             self.cancel_transfer(tid)
 
@@ -1005,7 +1012,7 @@ class AkitaZmodemMeshCore:
         if resp:
             await self._send_packet_chunks(t["dest_resolved"], resp)
 
-    async def _handle_zmodem_data(self, src, data):
+    async def _handle_protocol_data(self, src, data):
         now = time.time()
         for cache in (self._start_buffers, self._completed_receivers):
             for peer, (created, _) in list(cache.items()):
@@ -1013,13 +1020,13 @@ class AkitaZmodemMeshCore:
                     del cache[peer]
         active_tid = self._active_transfer(src)
         if active_tid is None:
-            if src in self._completed_receivers and data == zmodem._frame(b'E'):
+            if src in self._completed_receivers and data == courier_protocol._frame(b'E'):
                 await self._send_packet_chunks(src, data)
                 return
             if not sender_is_allowed(src, self.allowed_senders, self.mesh):
                 return
-        if active_tid is None and hasattr(zmodem, 'parse_start_header'):
-            if self._looks_like_zmodem_start(data):
+        if active_tid is None and hasattr(courier_protocol, 'parse_start_header'):
+            if self._looks_like_start_frame(data):
                 if len(self._start_buffers) >= self.app_config["max_inbound_queue"]:
                     self._start_buffers.pop(next(iter(self._start_buffers)))
                 self._start_buffers[src] = (now, bytearray())
@@ -1202,15 +1209,16 @@ async def send_control_command(config, command, transfer_id=None):
 
 
 def _parse_args():
-    parser = argparse.ArgumentParser(description="Akita-Zmodem-MeshCore")
+    parser = argparse.ArgumentParser(
+        description=f"{PRODUCT_NAME} transfers files and directories over MeshCore radios.",
+        epilog="Run without a command to listen for incoming transfers.")
     parser.add_argument(
         "--version",
         action="version",
-        version=f"%(prog)s {__version__}")
+        version=f"{PRODUCT_NAME} {__version__}")
     parser.add_argument(
         "--config",
-        default=CONFIG_FILE,
-        help="Path to configuration JSON file (will be created if missing)")
+        help=f"JSON configuration file (default: {CONFIG_FILE})")
     parser.add_argument("--mesh-type", choices=["serial", "tcp"],
                         help="Override the connection type from config")
     parser.add_argument(
@@ -1218,31 +1226,31 @@ def _parse_args():
         help="Serial device path (for serial)")
     parser.add_argument("--serial-baud", type=int, help="Serial baud rate")
     parser.add_argument("--tcp-host", dest="tcp_host",
-                        help="TCP host for meshcore connection (tcp)")
+                        help="MeshCore companion TCP host")
     parser.add_argument("--tcp-port", dest="tcp_port", type=int,
-                        help="TCP port for meshcore connection (tcp)")
+                        help="MeshCore companion TCP port")
     parser.add_argument("--control-host", dest="control_host",
                         help="Local control host for status/cancel commands")
     parser.add_argument("--control-port", dest="control_port", type=int,
                         help="Local control port for status/cancel commands")
 
-    sub = parser.add_subparsers(dest="command")
+    sub = parser.add_subparsers(dest="command", title="commands")
 
-    p_send = sub.add_parser("send")
-    p_send.add_argument("dest", help="Dest Node ID")
-    p_send.add_argument("path", help="File/Dir path")
+    p_send = sub.add_parser("send", help="Send a file or directory to a contact")
+    p_send.add_argument("dest", help="MeshCore contact name or unique public key prefix")
+    p_send.add_argument("path", help="Local file or directory")
 
-    p_recv = sub.add_parser("receive")
+    p_recv = sub.add_parser("receive", help="Wait for a transfer and save it to a path")
     p_recv.add_argument("path", help="Save path (directory or filename)")
     existing = p_recv.add_mutually_exclusive_group()
     existing.add_argument("--overwrite", action="store_true", help="Replace existing files after receipt")
     existing.add_argument("--resume", action="store_true",
                           help="Continue a known partial file, trusting its existing bytes")
     p_recv.add_argument("--directory", action="store_true",
-                        help="Force treat the destination as a directory")
+                        help="Extract a transferred ZIP into a directory")
 
-    sub.add_parser("status").add_argument("id", type=int, nargs="?")
-    sub.add_parser("cancel").add_argument("id", type=int)
+    sub.add_parser("status", help="Show active transfers").add_argument("id", type=int, nargs="?")
+    sub.add_parser("cancel", help="Cancel a transfer by ID").add_argument("id", type=int)
 
     args = parser.parse_args()
     if args.command == "receive" and args.resume and (args.directory or os.path.isdir(args.path)):
@@ -1268,7 +1276,7 @@ def _parse_args():
 
 async def main():
     args, overrides = _parse_args()
-    app = AkitaZmodemMeshCore(overrides, config_file=args.config)
+    app = AkitaCourierMeshCore(overrides, config_file=args.config)
     if args.command in ("send", "receive"):
         app.auto_receive = False
 
@@ -1359,6 +1367,10 @@ async def main():
 
 
 def main_entry():
+    # The companion library may have configured the root logger on import.
+    # Apply Courier's formatting only when running the command-line tool.
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-5s  %(message)s",
+                        datefmt="%H:%M:%S", force=True)
     try:
         sys.exit(asyncio.run(main()))
     except KeyboardInterrupt:

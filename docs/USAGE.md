@@ -1,251 +1,144 @@
-# Akita-Zmodem-MeshCore Usage Guide
+# Using Akita Courier for MeshCore
 
-This guide provides detailed information on how to use the Akita-Zmodem-MeshCore utility.
+[Install Courier](../README.md#install-on-both-computers) on each computer.
+Start the receiver before sending. A one-time `send` or `receive` waits for
+that operation to finish, then exits. Running Courier without a command
+starts a continuous listener.
 
-## General Syntax
-
-```bash
-python akita_zmodem_meshcore.py [OPTIONS] [COMMAND] [COMMAND_ARGS]
+```text
+meshcore-courier [options] [command] [arguments]
 ```
 
-The `--config` option may be used to point at a custom location for the JSON
-configuration file; the default is `akita_zmodem_meshcore_config.json`.
+The installed commands `meshcore-courier` and `akita-courier-meshcore` run the
+same program. From a checkout with dependencies installed, you can also use
+`python akita_courier_meshcore.py` or `python -m akita_courier_meshcore`.
 
+## Connect a radio
 
-If no COMMAND is provided, the utility runs in daemon/listener mode. With
-`auto_receive` enabled (the default), inbound files are saved under
-`incoming_dir`. You can still use `receive` to wait on a specific path.
-When a command like `send` or `receive` is used from the CLI, the script
-waits for that specific operation to complete before exiting.
-Exit status is `0` on success, `1` for failed or canceled operations (including
-connection failures), and `2` for invalid configuration or command arguments.
-> **Note:** The Zmodem protocol is implemented internally, so you do not need
-to install any external Zmodem library.  All protocol state, retransmits, and
-resumes are handled by `zmodem.py` shipped in this repository.
-
-> **MeshCore compatibility note:** companion `send_msg` is a UTF-8 text API.
-> Chunks are encoded as `AZM1:` plus base64. `mesh_packet_chunk_size` is the
-> binary size (including the 2-byte app-port header) **before** encoding and
-> must not exceed `114` bytes. MeshCore can also deliver duplicate control
-> frames via different routes; the built-in sender ignores stale duplicate
-> ACK/RESUME frames and waits for an ACK after each DATA block.
----
-
-## Connection Arguments
-
-These arguments override settings in the `akita_zmodem_meshcore_config.json` file, allowing you to specify how to connect to your MeshCore device.
-
-- `--mesh-type [serial|tcp]`: Specify the connection type.  
-  Example: `--mesh-type serial`
-
-- `--serial-port <PORT_PATH>`: The serial port device name (e.g., `/dev/ttyUSB0` on Linux, `COM3` on Windows).  
-  Example: `--serial-port /dev/ttyUSB0`
-
-- `--serial-baud <BAUDRATE>`: The baud rate for the serial connection.  
-  Example: `--serial-baud 115200`
-
-- `--tcp-host <HOST_IP_OR_NAME>`: The hostname or IP address of the MeshCore device if using TCP.  
-  Example: `--tcp-host 192.168.1.10`
-
-- `--tcp-port <PORT_NUMBER>`: The TCP port number on the MeshCore device.
-  Example: `--tcp-port 4403`
-
-- `--control-host <HOST_IP_OR_NAME>`: The local control host used by `status`
-  and `cancel`.
-  Example: `--control-host 127.0.0.1`
-
-- `--control-port <PORT_NUMBER>`: The local control port used by `status` and
-  `cancel`.
-  Example: `--control-port 8765`
-
----
-
-## Commands
-
-### 1. Daemon Mode (Listener)
-
-If you run the script without any specific command, it starts in daemon mode. It will connect to the MeshCore network (using configuration file settings or CLI overrides) and listen for incoming Zmodem transfers.
-
-By default the daemon auto-receives files into `incoming_dir` (created if
-needed). Set `"auto_receive": false` if you only want pre-declared `receive`
-slots. Start a `receive` command when you want the next transfer written to
-an exact path and to block until it finishes.
-
-**Examples:**
+Put global options before the command. Omit them to use the
+[configuration file](CONFIGURATION.md).
 
 ```bash
-# Using settings from config file
-python akita_zmodem_meshcore.py
-
-# Overriding serial port from config
-python akita_zmodem_meshcore.py --serial-port /dev/ttyS0
+meshcore-courier --mesh-type serial --serial-port /dev/ttyUSB0 --serial-baud 115200
+meshcore-courier --mesh-type tcp --tcp-host 192.168.1.50 --tcp-port 4403
 ```
 
-Press `Ctrl+C` to stop the daemon.
+Each example starts a listener. For Windows serial connections, use the
+device's port name, such as `--serial-port COM3`. For TCP, use the address
+and port of your MeshCore companion or bridge.
 
----
+| Option | Purpose |
+| --- | --- |
+| `--config PATH` | Read a specific JSON configuration or create it if missing. |
+| `--mesh-type serial` or `--mesh-type tcp` | Choose the radio connection. |
+| `--serial-port PORT`, `--serial-baud RATE` | Set the serial device and speed. |
+| `--tcp-host HOST`, `--tcp-port PORT` | Set the companion endpoint. |
+| `--control-host HOST`, `--control-port PORT` | Set the local address for `status` and `cancel`. |
+| `--help`, `--version` | Show usage or the installed version without connecting. |
 
-### 2. `send <destination_node_id> <path>`
+## Send a file
 
-Sends a file or an entire directory to a specified destination node on the MeshCore network.
-
-- `<destination_node_id>`: The unique identifier (string) of the target MeshCore node (e.g., `!aabbccdd` or a resolved name).
-- `<path>`: The local path to the file or directory you want to send.
-
-**Examples:**
+On the receiving computer, choose the destination path for the next file
+from an allowed sender. The receiver waits for the transfer even when
+`auto_receive` is disabled.
 
 ```bash
-# Send a single file
-python akita_zmodem_meshcore.py send "!aabbccdd" /path/to/my_document.txt
-
-# Send an entire directory
-python akita_zmodem_meshcore.py send "NodeB_Name" /path/to/my_project_folder
+meshcore-courier receive reports/survey.csv
 ```
 
-**Behavior:** The `send` command initiates the transfer and the script will remain active, showing logs, until this specific transfer completes, is canceled, or times out.
-
----
-
-### 3. `receive <path> [--overwrite | --resume] [--directory]`
-
-Prepares the utility to receive an incoming file or directory and save it to the specified local path.
-
-- `<path>`:
-  - For a single file: Full path (including filename) where the file will be saved.
-  - For a directory: Path to the local directory where the received zipped contents will be extracted.
-
-- `--overwrite` replaces a single file once the incoming transfer completes.
-  For a directory, it allows extraction over existing files.
-- `--resume` continues a smaller, existing partial file at its current size.
-  Use it only when you know the partial file is from the same source.
-  The protocol does not verify the bytes already on disk. This option cannot
-  be combined with `--overwrite` or used with a directory.
-- `--directory` (optional): Force the given path to be considered a directory,
-  even if it does not yet exist or does not have a recognizable extension.
-
-**Examples:**
+On the sending computer, use a MeshCore contact name or a unique key prefix.
+These commands are alternatives. Single quotes prevent a shell from
+interpreting the `!` in the prefix.
 
 ```bash
-# Receive a single file
-python akita_zmodem_meshcore.py receive /home/user/downloads/incoming_report.pdf
-
-# Receive a directory
-python akita_zmodem_meshcore.py receive /home/user/received_projects/ --directory --overwrite
+meshcore-courier send BaseCamp survey.csv
+meshcore-courier send '!aabbccddeeff' survey.csv
 ```
 
-**Behavior:** This sets up a "slot" for an incoming transfer and waits. Reception occurs when a remote node sends a file that matches this receive slot.
+The sender reports progress as the receiver acknowledges blocks. If a
+message goes missing, Courier retries the unacknowledged frame. See the
+[example transfer](../README.md#send-your-first-file) for the two terminal views.
 
-Directory reception extracts only a successfully completed ZIP transfer. Empty
-directories are preserved, and `max_file_size_bytes` also limits the total
-uncompressed contents. Daemon auto-receive saves ZIP files without extracting them.
+## Resume or replace a file
 
----
+A regular `receive` refuses to overwrite an existing file. Choose one of
+the following approaches when a destination already exists.
 
-### 4. `status [transfer_id]`
+- **Resume a known partial file** with `meshcore-courier receive reports/survey.csv --resume`.
+  Repeat the original `send` command on the other computer. Courier resumes
+  at the existing file length. The partial file must be smaller than the
+  incoming file. Its existing bytes are trusted, so only use this option
+  when you know they came from the same source file.
+- **Replace a file** with `meshcore-courier receive reports/survey.csv --overwrite`.
+  Courier writes to a temporary file and replaces the destination after
+  the transfer completes.
 
-Displays the current status of active transfers in the running daemon/process.
+The two flags are mutually exclusive. Resume works only for individual files.
 
-- `<transfer_id>`: Optional numerical ID of one transfer. If omitted, all
-  active transfers are returned.
+## Transfer a directory
 
-**Example:**
+At the receiving station, name the directory where Courier should extract
+the archive. Use `--directory` when the destination does not exist yet.
 
 ```bash
-python akita_zmodem_meshcore.py status 1
+meshcore-courier receive station-logs/ --directory
 ```
 
-Output is a JSON object returned by the running process over the local control
-socket. If no daemon, send, or receive process is listening on the configured
-control port, the command reports that it could not reach the control server.
-
----
-
-### 5. `cancel <transfer_id>`
-
-Attempts to cancel an ongoing transfer.
-
-- `<transfer_id>`: The numerical ID of the transfer to cancel.
-
-**Example:**
+At the sending station, pass a directory to `send`.
 
 ```bash
-python akita_zmodem_meshcore.py cancel 1
+meshcore-courier send BaseCamp logs/
 ```
 
-The command asks the running process to stop the transfer and clean up
-associated resources over the local control socket.
+Courier packages the contents as a ZIP, preserving empty subdirectories
+and skipping symlinks. After reception, it checks archive paths, sizes
+and CRCs before extraction. Existing files block extraction unless you
+specify `--overwrite`. The configured size limit applies to the ZIP and
+the total uncompressed contents.
 
----
+## Run an unattended receiver
 
-## Development & Testing
-
-This project includes a fast unit test suite that runs locally and in CI. To run
-the tests locally, install both the runtime and development requirements. The
-TCP integration test uses two simulated radios and the installed MeshCore client.
+Set [allowed senders and limits](CONFIGURATION.md#receiving-files) in the
+configuration before starting the listener. An empty sender list permits
+all senders.
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt -r requirements-dev.txt
-pytest -v
+meshcore-courier
 ```
 
-The `requirements-dev.txt` includes `pytest-asyncio` and `pytest-timeout` to
-support async tests and to prevent hanging tests in CI. Use `--timeout=<sec>`
-to override the default per-test timeout when needed.
+With `auto_receive` enabled, the listener saves files under `incoming/` by
+default. It adds a numeric suffix to avoid overwriting an existing file,
+for example `survey-1.csv`. A directory transfer stays in ZIP form.
+Stop the listener with **Ctrl+C**.
 
-## Examples: MeshCore Connection & Setup
+## Inspect or cancel a transfer
 
-This section gives concrete examples for common deployment scenarios.
-
-Serial (USB radio)
+From a second terminal on the same computer, use the same configuration
+and control address as the running process.
 
 ```bash
-# Use the system config file or override on the CLI:
-python akita_zmodem_meshcore.py --mesh-type serial --serial-port /dev/ttyUSB0 --serial-baud 115200
+meshcore-courier status
+meshcore-courier status 1
+meshcore-courier cancel 1
 ```
 
-Tips:
-- If you get `PermissionError: [Errno 13]`, add your user to the `dialout`
-  group on Linux and re-login (`sudo usermod -aG dialout $USER`).
-- Check `dmesg` after plugging the radio to discover the device node.
+The first command lists active transfers as JSON. In this example,
+`1` is the numeric ID from `[Tx-1]` or `[Rx-1]`. The next two commands
+inspect and cancel that transfer. These commands use the local control
+socket and leave the radio connection with the running process.
 
-TCP bridge
+| Exit code | Meaning |
+| --- | --- |
+| `0` | The operation succeeded. |
+| `1` | The operation failed, timed out or was cancelled. |
+| `2` | An argument or configuration setting was invalid. |
 
-```bash
-# When using a remote MeshCore TCP bridge
-python akita_zmodem_meshcore.py --mesh-type tcp --tcp-host 192.168.1.50 --tcp-port 4403
-```
+## How messages travel
 
-Tips:
-- Validate connectivity with `nc -vz 192.168.1.50 4403`.
-- Ensure any MeshCore daemon on the remote host speaks the expected
-  protocol for the Python MeshCore client used.
-
-
-
-## Notes on Operation
-
-- **Node IDs**: The `<destination_node_id>` used in the `send` command must be a valid identifier recognized by your MeshCore setup (e.g. `!aabbccdd`, public key, or name).
-  
-- **Transfer IDs**: These are logged when a transfer starts and are required for `status` and `cancel` commands.
-
-- **Mesh Packet Size**: If you tune `mesh_packet_chunk_size`, keep it at or
-  below `114` bytes so the `AZM1`/base64 text body still fits a MeshCore
-  TXT_MSG.
-
-- **Flood Protection**: Keep `tx_delay_ms` at or above `min_tx_delay_ms` on
-  shared networks. The application rejects lower values unless
-  `allow_unsafe_tx_delay` is explicitly enabled, cancels transfers after
-  repeated send failures, drops inbound packets when the processing queue is
-  full, and ignores receive-slot traffic that does not look like a ZMODEM
-  start frame.
-
-- **Large Transfers**: `max_file_size_bytes` defaults to 1 MiB and is enforced
-  on both send and receive. Set it to `0` only if you intentionally want no
-  cap.
-
-- **Single CLI Operation at a Time**: CLI `send`/`receive` focus on one
-  transfer. For a background drop-box, run the utility in daemon mode.
-
+[Courier's transfer protocol](../courier_protocol.py) uses a length, a
+frame type, payload bytes and a CRC32. The receiver acknowledges byte
+offsets, allowing the sender to ignore stale replies and retry missing
+blocks. [The MeshCore transport](../mesh_transport.py) fragments frames
+for the companion's text API. Each message carries an `AZM1:` prefix
+followed by base64-encoded bytes, including the two-byte application port.
+The prefix and frame format are unchanged by the rename.

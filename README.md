@@ -1,204 +1,99 @@
-# Akita-Zmodem-MeshCore
-This repository contains a **Python implementation of a lightweight ZMODEM-like
-file transfer protocol** that is tightly integrated with the MeshCore companion
-client (`meshcore` 2.3.7). The protocol is self-contained. The only runtime
-dependency besides the optional `tqdm` progress bar is the MeshCore Python
-library.
+# Akita Courier for MeshCore
 
-## Development notes
+Send files and folders to a [MeshCore](https://github.com/meshcore-dev/MeshCore)
+contact from the command line. Courier splits each transfer into short radio
+messages, checks each frame with CRC32 and retries unacknowledged data. If
+a link drops, you can resume a partially received file.
 
-* The project follows **PEP 8** style; run `black`/`autopep8` or `flake8` in the
-  virtualenv before committing.  A `requirements-dev.txt` is provided for
-  the linter and test runner.
-* Use `pytest` (with `pytest-asyncio`) to execute the tests. The test harness
-  used in CI also relies on `pytest-timeout` to prevent hanging tests; it's
-  included in `requirements-dev.txt`.
+![Field sends survey.csv to BaseCamp with meshcore-courier. The progress bar reaches 100% and the transfer completes.](docs/screenshots/send.png)
 
-Running tests (recommended workflow):
+*Field sends a 3,289-byte survey to BaseCamp. Both screenshots show the actual
+CLI connected to [simulated TCP companions](tests/test_companion.py).
+The speed shown is for this local test.*
+
+## Install on both computers
+
+Use Python 3.10 or newer and a MeshCore companion radio at each end.
+The radio can connect over USB serial or TCP. Make sure the sender's radio
+has the receiving station in its contact list.
 
 ```bash
+git clone https://github.com/AkitaEngineering/Akita-Courier-for-MeshCore.git
+cd Akita-Courier-for-MeshCore
 python -m venv .venv
 source .venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt -r requirements-dev.txt
-pytest -v
+python -m pip install .
+meshcore-courier --version
 ```
 
-If tests hang locally, `pytest-timeout` enforces per-test time limits; you can
-adjust timeouts via `--timeout=<seconds>` when invoking `pytest`.
+On Windows, use `.venv\Scripts\Activate.ps1` in PowerShell to activate the
+environment. Installation includes the MeshCore Python client and the
+`tqdm` progress bar.
 
+Already have a checkout or a configuration file? See the
+[upgrade instructions](docs/CONFIGURATION.md#upgrading-an-existing-installation).
+
+## Send your first file
+
+**At BaseCamp**, start the receiver first. Choose a new filename on disk.
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt -r requirements-dev.txt
-pytest -q
+meshcore-courier receive survey.csv
 ```
 
-* All lint warnings have been cleared; contributions should remain free of
-  `E722`/`E701`/unused-imports etc.  `autopep8 --in-place` is handy for
-  bulk fixes.
-
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
-
-**Akita-Zmodem-MeshCore** is a robust file transfer utility developed by Akita Engineering ([www.akitaengineering.com](http://www.akitaengineering.com)). It enables reliable file and directory transfers over low-bandwidth, high-latency MeshCore networks (based on [ripplebiz/MeshCore](https://github.com/ripplebiz/MeshCore)) using the venerable Zmodem protocol.
-
-This utility is designed for asynchronous operation, making it suitable for environments where network responsiveness can vary.
-
-## Key Features
-
-* **Built‑in Zmodem Protocol**: A fully self‑contained, Z‑modem‑like implementation lives in `zmodem.py`, so there is no requirement to install an external Zmodem library. The code handles handshakes, CRC32 framing, resumable transfers, per‑chunk port headers, and stale duplicate ACK/RESUME suppression for reliable operation over the mesh.
-* **MeshCore Integration**: Talks to companion radios through `meshcore` 2.3.7 (`create_serial`/`create_tcp`, `subscribe`, `send_msg(dst, msg)`, auto-fetch, auto-reconnect). File bytes are sent as `AZM1:` + base64 because companion `send_msg` is a UTF-8 text API, not a raw radio payload API.
-* **Async I/O with asyncio**: Non‑blocking operations keep transfers responsive even on poor links.
-* **File & Directory Support**: Send files directly or zip directories on‑the‑fly; ZIPs are extracted by `receive --directory` after a successful transfer. Daemon mode saves the ZIP for later use.
-* **Chunk Header Handling**: Protocol frames are split into `mesh_packet_chunk_size` binary fragments (including a 2-byte app-port header), then encoded into a MeshCore text body. The default and maximum is `114` bytes. The resulting 157 ASCII characters fit within the [companion firmware text limit](https://github.com/meshcore-dev/MeshCore/blob/main/src/helpers/BaseChatMesh.h#L8).
-* **Configurable Timeouts**: Automatic cancellation of stalled transfers.
-* **JSON Configuration**: Tweak ports, chunk sizes, MeshCore connection params, and more via `akita_zmodem_meshcore_config.json` or CLI overrides.
-* **Robust CLI**: Commands (`send`, `receive`, `status`, `cancel`) either run as a one‑off or the script can operate as a long‑running daemon. Daemon mode auto-saves inbound files into `incoming_dir`.
-* **Daemon Mode & Status**: Run as a listener and query active transfers.
-* **Cancellation & Safety**: Cancel mid‑transfer and protect against unwanted overwrites.
-* **Detailed Logging**: Built‑in logging at INFO/DEBUG levels aids debugging and monitoring.
-* **Operational Context**: See [USE_CASES.md](USE_CASES.md) for concrete deployment scenarios across UAS, agriculture, SAR, infrastructure, research, and remote maintenance.
-
-## Important Note on Dependencies
-
-Because the Zmodem protocol is implemented internally, the only mandatory third‑party dependency is the `meshcore` Python library (to communicate with a MeshCore radio).  You do **not** need to install any separate `zmodem` package; if one is present it will be ignored in favor of the built‑in implementation.
-
-* **MeshCore Python Library** – must expose the basic API used here (`MeshCore.create_serial`/`create_tcp`, `mesh.subscribe`, `mesh.commands.send_msg`, etc.).  This library handles the low‑level radio/TCP transport.
-* **Optional**: `tqdm` for progress bars in CLI sessions (not required).  If absent, the program falls back to plain logging.
-
-All other functionality is self‑contained within the repository.
-
-## Installation
-
-1.  **Python 3.10+ is required.**
-2.  **Clone the repository (or download the script).**
-3.  **Create and activate a virtual environment (recommended):**
-    ```bash
-    python -m venv venv
-    source venv/bin/activate  # On Windows: venv\Scripts\activate
-    ```
-4.  **Install the required Python libraries:**
-    ```bash
-    pip install -r requirements.txt
-    ```
-    This installs `meshcore` plus the optional `tqdm` helper listed in `requirements.txt`. No external `zmodem` package is required.
-
-Alternatively, from a checkout: `pip install -e .` (exposes the
-`akita-zmodem-meshcore` console script and `python akita_zmodem_meshcore.py --version`).
-
-## Configuration
-
-1.  **Generate Configuration File**: The configuration file `akita_zmodem_meshcore_config.json` will be created with default settings in the current working directory if it doesn't exist when you run a command that initializes the application.
-    ```bash
-    python akita_zmodem_meshcore.py status
-    ```
-
-2.  **Edit Configuration**: Modify `akita_zmodem_meshcore_config.json` to suit your needs. Key settings include:
-    * `zmodem_app_port`: An application-level port number used to distinguish Zmodem traffic over MeshCore.
-    * `mesh_packet_chunk_size`: Binary size of each mesh text message, including the 2-byte app-port header, before `AZM1`/base64 encoding. Valid range is `18` to `114`. Larger legacy values are clamped.
-    * `timeout`: Transfer timeout in seconds.
-    * `tx_delay_ms`, `min_tx_delay_ms`: Packet pacing controls that help prevent radio saturation.
-    * `max_consecutive_send_failures`, `max_inbound_queue`, `max_file_size_bytes`: Safety limits for failed sends, receive backlogs, and oversized transfers (enforced on send and receive; default 1 MiB).
-    * `auto_receive` and `incoming_dir` control daemon reception. The `allowed_senders` list applies to both daemon and explicit receives. An empty list accepts every peer.
-    * `mesh_connection_type`: How to connect to your MeshCore device (`serial` or `tcp`).
-    * `mesh_serial_port`, `mesh_serial_baud`: Settings for serial connection.
-    * `mesh_tcp_host`, `mesh_tcp_port`: Settings for TCP connection.
-    * `control_host`, `control_port`: Local control socket used by `status` and `cancel`.
-
-    These MeshCore connection settings can also be overridden via CLI arguments. See `docs/CONFIGURATION.md` for more details.
-
-## Usage
-
-The utility is controlled via command-line arguments.
+**At Field**, send the local file. Replace `BaseCamp` with the receiving
+radio's contact name or a unique public key prefix.
 
 ```bash
-python akita_zmodem_meshcore.py [OPTIONS] [COMMAND] [COMMAND_ARGS]
+meshcore-courier send BaseCamp survey.csv
 ```
 
-Global Options (Optional, override config file):
+![BaseCamp receives survey.csv, reports the same byte count and checksum, and displays the first two survey records.](docs/screenshots/receive.png)
 
-```
---config <path>          Path to JSON configuration file (created if missing)
---mesh-type [serial|tcp] Override connection type
---serial-port <PORT_PATH> (e.g., /dev/ttyUSB0, COM3)
---serial-baud <BAUDRATE>
---tcp-host <HOST_IP_OR_NAME>
---tcp-port <PORT_NUMBER>
---control-host <HOST_IP_OR_NAME>
---control-port <PORT_NUMBER>
-```
+The receiver saves the file at the path you chose. Both terminals print the
+byte count and checksum so you can compare the copies.
 
-Commands:
+## Set up your radio
 
-Run as a daemon (listener mode):
+Courier defaults to `/dev/ttyUSB0` at 115200 baud. Put connection options
+**before** the command to override those settings for one run.
 
 ```bash
-python akita_zmodem_meshcore.py
-# (add connection args if not in config or to override)
+meshcore-courier --serial-port /dev/ttyACM0 receive survey.csv
+meshcore-courier --mesh-type tcp --tcp-host 192.168.1.50 --tcp-port 4403 send BaseCamp survey.csv
 ```
 
-Send a file or directory:
+For persistent settings, edit `akita_courier_meshcore_config.json` in the
+working directory. Courier creates it on first use. You can also start from
+the [example configuration](akita_courier_meshcore_config.json.example)
+or pass `--config path/to/file.json`.
 
-```bash
-python akita_zmodem_meshcore.py send <destination_node_id> <path/to/file_or_dir>
-```
+**By default, any sender can offer a file.** Set `allowed_senders` to the
+contact names or key prefixes you accept before leaving a receiver unattended.
+The default size limit is **1 MiB**. Small files take less airtime.
 
-`<destination_node_id>`: Use the name or a unique key prefix of a contact stored on the radio (for example, `!aabbccdd`).
+## Common tasks
 
-Receive a file or directory:
+| Task | Command |
+| --- | --- |
+| Listen continuously and save files under `incoming/` | `meshcore-courier` |
+| Resume a known partial copy of the same file | `meshcore-courier receive survey.csv --resume` |
+| Send a folder as a ZIP archive | `meshcore-courier send BaseCamp logs/` |
+| Receive and extract a folder | `meshcore-courier receive logs/ --directory` |
+| Check active transfers from another terminal | `meshcore-courier status` |
+| Cancel transfer 1 | `meshcore-courier cancel 1` |
 
-```bash
-python akita_zmodem_meshcore.py receive <path/to/save_location> [--overwrite | --resume] [--directory]
-```
+## Documentation
 
-* `--overwrite` replaces an existing file after the transfer completes.
-* `--resume` continues a partial file. Only use it if the existing bytes
-  are a known prefix of the same source file.
-* `--directory` forces the path to be treated as a directory even if it does not
-  yet exist or lacks a recognisable extension.  The utility will also infer
-  directory mode automatically when the target already exists and is a
-  directory.
-
-Note: For directory reception, provide the path where the directory's contents should be extracted.
-
-Get active transfer status from the running daemon/process:
-
-```bash
-python akita_zmodem_meshcore.py status [transfer_id]
-```
-
-Cancel a transfer in the running daemon/process:
-
-```bash
-python akita_zmodem_meshcore.py cancel <transfer_id>
-```
-
-See `docs/USAGE.md` for detailed command explanations and examples.
-
-### Example
-
-```bash
-# On Machine A (Sender):
-# Ensure your config file is set up or use CLI overrides for connection:
-# e.g., python akita_zmodem_meshcore.py --mesh-type serial --serial-port /dev/ttyUSB0
-
-# Send a file to node with ID "!aabbccdd"
-python akita_zmodem_meshcore.py send "!aabbccdd" my_document.txt
-
-# On Machine B (Receiver - daemon auto-receive):
-# Incoming files land in incoming/ using the advertised filename.
-python akita_zmodem_meshcore.py
-
-# Alternatively, pre-declare an exact save path and wait for that transfer:
-# python akita_zmodem_meshcore.py receive received_files/my_document.txt [--overwrite]
-```
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit pull requests or open issues for bug reports and feature requests.  
-See `CONTRIBUTING.md` for more details.
+- [Command guide](docs/USAGE.md) covers contacts, resume, overwrites and transfer status.
+- [Configuration](docs/CONFIGURATION.md) covers connection settings, limits and running a service.
+- [Field examples](USE_CASES.md) show what to send over a low-bandwidth mesh.
+- [Contributing](CONTRIBUTING.md) explains how to run the tests without radio hardware.
+- [Changelog](CHANGELOG.md) records changes and compatibility notes.
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0. See the LICENSE file for details.
+Akita Courier for MeshCore is developed by
+[Akita Engineering](https://akitaengineering.com) and distributed under the
+[GNU General Public License, version 3 only](LICENSE).
+See the [project license notice](LICENSE_NOTICE.md).

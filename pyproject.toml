@@ -1,13 +1,15 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "akita-zmodem-meshcore"
+name = "akita-courier-meshcore"
 version = "1.0.0"
-description = "ZMODEM-like file transfer over MeshCore companion radios"
+description = "Akita Courier for MeshCore sends files and directories over MeshCore radios with resumable transfers."
 readme = "README.md"
-license = { text = "GPL-3.0-only" }
+license = "GPL-3.0-only"
+license-files = ["LICENSE", "LICENSE_NOTICE.md"]
+keywords = ["akita", "meshcore", "file-transfer", "lora", "radio"]
 requires-python = ">=3.10"
 authors = [
     { name = "Akita Engineering", email = "info@akitaengineering.com" },
@@ -26,13 +28,16 @@ dev = [
 ]
 
 [project.scripts]
-akita-zmodem-meshcore = "akita_zmodem_meshcore:main_entry"
+meshcore-courier = "akita_courier_meshcore:main_entry"
+akita-courier-meshcore = "akita_courier_meshcore:main_entry"
 
 [project.urls]
-Homepage = "https://github.com/AkitaEngineering/Akita-Zmodem-MeshCore"
+Homepage = "https://github.com/AkitaEngineering/Akita-Courier-for-MeshCore"
+Documentation = "https://github.com/AkitaEngineering/Akita-Courier-for-MeshCore/tree/main/docs"
+Issues = "https://github.com/AkitaEngineering/Akita-Courier-for-MeshCore/issues"
 
 [tool.setuptools]
-py-modules = ["akita_zmodem_meshcore", "zmodem", "mesh_transport"]
+py-modules = ["akita_courier_meshcore", "courier_protocol", "mesh_transport"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

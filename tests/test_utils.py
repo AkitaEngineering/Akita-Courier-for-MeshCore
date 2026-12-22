@@ -1,9 +1,12 @@
 import asyncio
+import json
+from pathlib import Path
+import sys
 import zipfile
 import pytest
 
-import akita_zmodem_meshcore as azm
-from akita_zmodem_meshcore import (
+import akita_courier_meshcore as courier
+from akita_courier_meshcore import (
     DEFAULT_CONFIG,
     _safe_extract_zip,
     calculate_md5,
@@ -57,8 +60,8 @@ def test_safe_extract_zip_rejects_oversized_archive(tmp_path):
         z.writestr("big.txt", "x" * 100)
     out = tmp_path / "out"
     out.mkdir()
-    with pytest.raises(azm.UnsafeZipError):
-        azm._safe_extract_zip(str(zip_path), str(out), max_total_bytes=10)
+    with pytest.raises(courier.UnsafeZipError):
+        courier._safe_extract_zip(str(zip_path), str(out), max_total_bytes=10)
 
 
 def test_load_config_preserves_invalid_json(tmp_path):
@@ -76,3 +79,37 @@ def test_load_config_creates_missing_file(tmp_path):
     assert cfg.exists()
     assert loaded["auto_receive"] is True
     assert loaded["max_file_size_bytes"] == DEFAULT_CONFIG["max_file_size_bytes"]
+
+
+def test_example_matches_courier_defaults():
+    example = Path(__file__).resolve().parents[1] / "akita_courier_meshcore_config.json.example"
+    assert json.loads(example.read_text()) == DEFAULT_CONFIG
+
+
+def test_default_config_preserves_existing_installation(tmp_path, monkeypatch):
+    legacy = tmp_path / "akita_zmodem_meshcore_config.json"
+    contents = '{"zmodem_app_port": 4000, "allowed_senders": ["Field"]}'
+    legacy.write_text(contents)
+    monkeypatch.setattr(sys, "argv", ["meshcore-courier"])
+    args, overrides = courier._parse_args()
+    app = courier.AkitaCourierMeshCore(overrides, config_file=args.config)
+    assert app.courier_app_port == 4000
+    assert app.allowed_senders == ["Field"]
+    assert legacy.read_text() == contents
+    assert not Path(courier.CONFIG_FILE).exists()
+
+
+def test_courier_config_and_port_take_precedence(tmp_path):
+    (tmp_path / courier.LEGACY_CONFIG_FILE).write_text('{"zmodem_app_port": 4000}')
+    Path(courier.CONFIG_FILE).write_text('{"courier_app_port": 5000, "zmodem_app_port": 6000}')
+    app = courier.AkitaCourierMeshCore()
+    assert app.courier_app_port == 5000
+    assert "zmodem_app_port" not in app.app_config
+    assert load_config(tmp_path / "explicit.json") == DEFAULT_CONFIG
+
+
+def test_malformed_legacy_config_stops_startup(tmp_path):
+    (tmp_path / courier.LEGACY_CONFIG_FILE).write_text('{"allowed_senders":')
+    with pytest.raises(ValueError, match="Invalid JSON"):
+        courier.AkitaCourierMeshCore()
+    assert not Path(courier.CONFIG_FILE).exists()

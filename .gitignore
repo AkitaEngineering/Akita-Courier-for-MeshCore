@@ -11,9 +11,9 @@ build/
 *.pot
 *.mo
 venv/
+.venv/
 env/
 .env/
-# If you have a virtual environment folder not named venv or env
 
 # IDEs and editors
 .vscode/
@@ -23,12 +23,9 @@ env/
 *.sublime-project
 *.sublime-workspace
 
-# Configuration files (if local and sensitive, or user-specific)
-# The main config file is akita_zmodem_meshcore_config.json.
-# Users might want to commit a template, but often not their specific instance.
-# If you decide to include a template in the repo, name it differently (e.g., config.template.json)
-# and add the actual config file name here.
-# akita_zmodem_meshcore_config.json
+# Local Courier settings, including the previous default filename
+akita_courier_meshcore_config.json
+akita_zmodem_meshcore_config.json
 
 # Temporary files created by the script
 temp_akita_dir_*.zip
@@ -71,6 +68,3 @@ Desktop.ini
 # Secrets (if any were to be used, though not typical for this app type)
 *.env
 secrets.py
-
-akita_zmodem_meshcore_config.json
-

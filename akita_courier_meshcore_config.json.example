@@ -1,5 +1,5 @@
 {
-    "zmodem_app_port": 2001,
+    "courier_app_port": 2001,
     "chunk_size": 256,
     "mesh_packet_chunk_size": 114,
     "timeout": 120,

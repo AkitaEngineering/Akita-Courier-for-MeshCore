@@ -1,166 +1,70 @@
-# Practical Use Cases for Akita-Zmodem-MeshCore
+# Akita Courier for MeshCore in the field
 
-Akita-Zmodem-MeshCore is an application-layer file transfer tool for MeshCore deployments. It is intended for low-bandwidth, high-latency, intermittently connected, and multi-hop environments where file integrity matters more than raw throughput.
+Courier moves small files between MeshCore contacts when the stations lack a
+shared internet connection. A field crew can send a CSV that opens directly
+in a spreadsheet, a GPX track for a mapping tool or a group of logs for
+later review.
 
-Its practical role in the mesh ecosystem is straightforward: move structured operational artifacts over links that are usually good enough for messages, but not well served by ad hoc copy workflows or assumptions of stable IP connectivity.
+## Collect a field survey
 
-It is most useful when teams need resumable, CRC-checked, chunked file delivery for artifacts that are small to medium in size but operationally important.
+At the base station, start a receiver for the day's survey.
 
-## Operational Role in the Mesh Ecosystem
+```bash
+meshcore-courier receive surveys/north.csv
+```
 
-Akita-Zmodem-MeshCore complements normal MeshCore messaging by adding a transport for files that do not fit cleanly into chat, telemetry, or simple command exchange.
+At the field station, send the export to the receiving radio's contact.
 
-This is relevant when:
+```bash
+meshcore-courier send BaseCamp survey.csv
+```
 
-- links are intermittent or lossy
-- transfer windows are short
-- routes are multi-hop
-- internet backhaul is absent or unreliable
-- the artifact must arrive intact, even if delivery is slow
+If the connection drops after part of the file arrives, first confirm that
+the field station still has the same export. Run
+`meshcore-courier receive surveys/north.csv --resume` at base and repeat
+the send command. The receiver requests only the remaining bytes.
 
-In practice, that makes the software useful as a field data transport rather than just a messaging add-on.
+## Collect logs from unattended stations
 
-## Representative Operational Domains
+For a base station that accepts periodic files, save this profile as
+`base.json`. Substitute your radio contacts and adjust the
+[connection settings](docs/CONFIGURATION.md#radio-connection) as needed.
 
-### Drone and UAS Operations
+```json
+{
+    "allowed_senders": ["NorthPlot", "SouthPlot"],
+    "incoming_dir": "daily-logs",
+    "auto_receive": true
+}
+```
 
-Typical payloads:
+Start the base receiver with `meshcore-courier --config base.json`. A station
+can now send a file with `meshcore-courier send BaseCamp north-plot.csv`.
+If the same filename arrives again, Courier keeps the earlier copy and
+writes `north-plot-1.csv`.
 
-- mission plans, waypoint sets, and geofence files
-- flight logs, diagnostics, and maintenance exports
-- compact imagery products, annotated stills, and target snapshots
-- landing references, offline maps, and recovery procedures
-- payload reports from remote aircraft support nodes
+For a group of files, send the folder. The listener saves the ZIP for
+later inspection. To extract it immediately, use a
+[one-time directory receiver](docs/USAGE.md#transfer-a-directory) instead.
 
-Operational value:
+## Choose what to send
 
-- supports disconnected mission planning and field recovery workflows
-- allows vehicle-to-vehicle or vehicle-to-command transfer over mesh relay
-- provides a practical way to retrieve mission artifacts when broadband is unavailable
+| Field work | Useful files | Example |
+| --- | --- | --- |
+| Drone operations | Flight logs, mission plans, waypoint lists, geofences | Send a compact flight log to the maintenance team. |
+| Agriculture | Crop records, station readings, irrigation schedules | Collect soil moisture summaries from remote plots. |
+| Infrastructure | Inspection reports, event logs, configuration backups | Send a diagnostic export from an isolated site. |
+| Search and rescue | GPX tracks, grid assignments, annotated maps | Share a completed search track with the base station. |
+| Research and expeditions | Sample manifests, calibration files, observations | Collect a day's measurements in a CSV file. |
+| Disaster response | Damage reports, supply lists, route updates | Share a small logistics worksheet between sites. |
+| Remote maintenance | Service records, settings, diagnostic bundles | Collect logs for review before a site visit. |
 
-### Agriculture and Rural Operations
+## Plan for limited airtime
 
-Typical payloads:
+Every block requires a reply, and every retry uses airtime. Prefer a small
+export, a cropped image or a short log excerpt. The default size limit is
+1 MiB, including the uncompressed contents of a transferred directory.
+Streaming, large media collections, continuous telemetry and time-critical
+delivery are poor fits for this workflow.
 
-- scouting reports and crop survey bundles
-- irrigation schedules and control configuration files
-- weather logs, soil sensor exports, and treatment notes
-- livestock records and remote station diagnostics
-- zipped field records moved between vehicles, sheds, and offices
-
-Operational value:
-
-- supports data movement across large properties with uneven connectivity
-- reduces dependence on cloud or cellular links for routine field operations
-- turns a rural mesh into a transport for real operational artifacts, not just text traffic
-
-### Security and Infrastructure Protection
-
-Typical payloads:
-
-- incident reports and checkpoint handoff packages
-- patrol instructions, alert summaries, and perimeter logs
-- exported event logs, still-image evidence, and forensic snapshots
-- configuration backups, device recovery notes, and access-control exports
-- operating documents for substations, depots, and temporary field sites
-
-Operational value:
-
-- maintains file movement during outages or degraded site connectivity
-- supports private local workflows without depending on external infrastructure
-- improves resilience for remote or temporary security deployments
-
-### Search and Rescue
-
-Typical payloads:
-
-- search grids, route overlays, and team assignment sheets
-- clue logs, GPS tracks, and situation reports
-- shelter lists, medical forms, and field reference documents
-- compact image evidence and annotated findings
-- after-action bundles collected from remote teams
-
-Operational value:
-
-- reduces delay between field discovery and command visibility
-- supports structured coordination artifacts, not just message traffic
-- fits operations where teams are mobile, dispersed, and connectivity is inconsistent
-
-### Research, Science, and Expedition Work
-
-Typical payloads:
-
-- instrument logs and sensor exports
-- calibration files and experiment configurations
-- sample manifests and field notebooks
-- compact processed datasets and metadata bundles
-- zipped observation collections from remote stations
-
-Operational value:
-
-- supports distributed field collection with limited infrastructure
-- provides a practical path for moving research artifacts between edge systems
-- fits environments where power, terrain, or distance limit normal networking options
-
-### Disaster Response and Emergency Coordination
-
-Typical payloads:
-
-- damage assessment forms and logistics requests
-- shelter status sheets and contact lists
-- offline maps and updated operating plans
-- field reports from isolated response teams
-- configuration files and recovery notes for temporary communications nodes
-
-Operational value:
-
-- supports fallback workflows before fixed infrastructure is restored
-- helps move structured response data across temporary or stressed networks
-- provides a reliable mechanism for operational file exchange during infrastructure failure
-
-### Remote Maintenance and Edge Device Support
-
-Typical payloads:
-
-- diagnostic logs from unattended systems
-- updated configuration sets and rule files
-- exported state snapshots and service records
-- firmware-adjacent support artifacts and templates
-- maintenance bundles retrieved from remote assets with poor backhaul
-
-Operational value:
-
-- helps maintain distributed mesh-connected systems over constrained links
-- simplifies support workflows for isolated devices and edge installations
-- enables structured troubleshooting without assuming remote shell access or broadband transport
-
-## Best-Fit Data Classes
-
-Akita-Zmodem-MeshCore is particularly well suited for:
-
-- mission files and route packages
-- logs and diagnostics
-- JSON, CSV, GPX, and GeoJSON datasets
-- forms, reports, and reference documents
-- configuration bundles and backups
-- compact imagery and evidence stills
-- zipped directories of field artifacts
-- research notes and sensor outputs
-
-## Less Suitable Workloads
-
-It is generally not the right tool for:
-
-- real-time video or audio streaming
-- very large media synchronization
-- high-rate telemetry pipelines
-- workloads requiring immediate low-latency delivery
-- bulk transport where broadband or physical media is readily available
-
-## Summary
-
-Akita-Zmodem-MeshCore is useful because it gives MeshCore deployments a practical file transport for operational data.
-
-That makes a mesh more than a path for alerts, chat, and telemetry. It allows the same network to carry the files that planning, diagnostics, coordination, and recovery workflows often depend on.
-
-Its value in the ecosystem is not as a replacement for higher-bandwidth systems, but as a reliable tool for moving important artifacts when infrastructure is limited and the mesh is the network that is actually available.
+See the [command guide](docs/USAGE.md) and [configuration reference](docs/CONFIGURATION.md).

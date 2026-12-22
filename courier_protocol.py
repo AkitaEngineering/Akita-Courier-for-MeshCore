@@ -1,16 +1,8 @@
-"""Zmodem-like protocol implementation baked into the repo.
+"""File transfer protocol for Akita Courier for MeshCore.
 
-This module implements enough of the ZMODEM protocol to support
-"true" behaviour for file transfers over the MeshCore link: header
-exchange, checksum validation, block retransmission, and resumable
-downloads.  It is *not* a line-for-line port of the full Zmodem
-specification, but it provides a bi‑directional framed protocol that
-behaves like Zmodem from the point of view of the surrounding code.
-
-The public API mimics the previous third‑party library: ``Sender``
-and ``Receiver`` objects expose ``get_next_packet()``, ``is_finished()``
-and ``receive(data)``.  The latter method returns optional bytes which
-should be sent back to the peer (control/ack frames).
+The sender and receiver exchange length-prefixed frames with a CRC32.
+A receiver acknowledges the next byte offset or requests a resume from a
+known offset. The MeshCore transport handles fragmentation separately.
 """
 
 import os

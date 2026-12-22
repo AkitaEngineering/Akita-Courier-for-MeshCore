@@ -7,21 +7,21 @@ from types import SimpleNamespace
 
 import pytest
 
-import akita_zmodem_meshcore as azm
-import zmodem as zm
+import akita_courier_meshcore as courier
+import courier_protocol as protocol
 from mesh_transport import decode_mesh_message
 
 
 def start_frame(name='x', size=4):
     name = name.encode('utf-8')
-    return zm._frame(b'S' + struct.pack('!H', len(name)) + name + struct.pack('!Q', size))
+    return protocol._frame(b'S' + struct.pack('!H', len(name)) + name + struct.pack('!Q', size))
 
 
 def make_app(tmp_path, **overrides):
     config = {'tx_delay_ms': 0, 'allow_unsafe_tx_delay': True,
               'retransmit_timeout_s': 0.02, 'incoming_dir': str(tmp_path / 'inbox')}
     config.update(overrides)
-    app = azm.AkitaZmodemMeshCore(config)
+    app = courier.AkitaCourierMeshCore(config)
 
     class Mesh:
         commands = None
@@ -40,7 +40,7 @@ async def test_fragmented_start_preserves_name_and_checks_size(tmp_path):
     name = 'long-' + 'x' * 180 + '.bin'
     frame = start_frame(name)
     for pos in range(0, len(frame), 16):
-        await app._handle_zmodem_data('peer', frame[pos:pos + 16])
+        await app._handle_protocol_data('peer', frame[pos:pos + 16])
     assert (tmp_path / 'inbox' / name).exists()
     await app.stop()
 
@@ -48,7 +48,7 @@ async def test_fragmented_start_preserves_name_and_checks_size(tmp_path):
     dest = tmp_path / 'explicit.bin'
     tid = await app.receive_file(str(dest))
     for pos in range(0, len(frame), 16):
-        await app._handle_zmodem_data('peer', frame[pos:pos + 16])
+        await app._handle_protocol_data('peer', frame[pos:pos + 16])
     assert tid not in app.transfers
     assert not dest.exists()
     await app.stop()
@@ -58,7 +58,7 @@ async def test_fragmented_start_preserves_name_and_checks_size(tmp_path):
 async def test_bad_start_crc_does_not_create_file(tmp_path):
     app = make_app(tmp_path)
     frame = start_frame()
-    await app._handle_zmodem_data('peer', frame[:-1] + bytes([frame[-1] ^ 1]))
+    await app._handle_protocol_data('peer', frame[:-1] + bytes([frame[-1] ^ 1]))
     assert not app.transfers
     assert not (tmp_path / 'inbox').exists()
 
@@ -69,7 +69,7 @@ async def test_waiting_receiver_does_not_intercept_active_peer(tmp_path):
     waiting = await app.receive_file(str(tmp_path / 'waiting'))
     active = 99
     app.transfers[active] = {'state': 'sending', 'dest': 'peer'}
-    assert await app._match_transfer('peer', zm._frame(b'A' + struct.pack('!Q', 0))) == active
+    assert await app._match_transfer('peer', protocol._frame(b'A' + struct.pack('!Q', 0))) == active
     assert app.transfers[waiting]['state'] == 'waiting'
     await app.stop()
 
@@ -89,7 +89,7 @@ async def test_retransmission_does_not_reset_idle_timeout(tmp_path):
 
 @pytest.mark.asyncio
 async def test_transfer_recovers_send_failure_loss_and_duplicates(tmp_path, monkeypatch):
-    monkeypatch.setattr(azm, 'TQDM_AVAILABLE', False)
+    monkeypatch.setattr(courier, 'TQDM_AVAILABLE', False)
     sender_app = make_app(tmp_path / 'sender')
     receiver_app = make_app(tmp_path / 'receiver')
     faults = set()
@@ -115,7 +115,7 @@ async def test_transfer_recovers_send_failure_loss_and_duplicates(tmp_path, monk
                 if data_fragments == 2 and 'lost_fragment' not in faults:
                     faults.add('lost_fragment')
                     return
-            elif raw == zm._frame(b'E') and 'lost_end' not in faults:
+            elif raw == protocol._frame(b'E') and 'lost_end' not in faults:
                 faults.add('lost_end')
                 return
             event = SimpleNamespace(payload={'pubkey_prefix': self.source, 'text': message})
@@ -153,7 +153,7 @@ def test_invalid_numeric_configuration(value, tmp_path):
     config = tmp_path / 'config.json'
     config.write_text(json.dumps({'timeout': value}))
     with pytest.raises(ValueError):
-        azm.AkitaZmodemMeshCore(config_file=str(config))
+        courier.AkitaCourierMeshCore(config_file=str(config))
 
 
 @pytest.mark.parametrize('value', [[], None, 'text'])
@@ -161,7 +161,7 @@ def test_configuration_requires_object(value, tmp_path):
     config = tmp_path / 'config.json'
     config.write_text(json.dumps(value))
     with pytest.raises(ValueError, match='JSON object'):
-        azm.load_config(str(config))
+        courier.load_config(str(config))
 
 
 @pytest.mark.parametrize('directory_link', [False, True])
@@ -176,8 +176,8 @@ def test_zip_rejects_existing_symlink_escape(tmp_path, directory_link):
     archive = tmp_path / 'test.zip'
     with zipfile.ZipFile(archive, 'w') as z:
         z.writestr('link/file' if directory_link else 'link', 'replacement')
-    with pytest.raises(azm.UnsafeZipError):
-        azm._safe_extract_zip(archive, output)
+    with pytest.raises(courier.UnsafeZipError):
+        courier._safe_extract_zip(archive, output)
     assert target.read_text() == 'original'
 
 
@@ -185,7 +185,7 @@ def test_zip_preserves_empty_directories(tmp_path):
     archive = tmp_path / 'test.zip'
     with zipfile.ZipFile(archive, 'w') as z:
         z.writestr('empty/nested/', '')
-    azm._safe_extract_zip(archive, tmp_path / 'output')
+    courier._safe_extract_zip(archive, tmp_path / 'output')
     assert (tmp_path / 'output/empty/nested').is_dir()
 
 
@@ -243,15 +243,15 @@ async def test_cli_returns_failure_status(tmp_path, monkeypatch, command):
     if command == 'send':
         async def cannot_connect(self):
             return False
-        monkeypatch.setattr(azm.AkitaZmodemMeshCore, '_connect_mesh', cannot_connect)
+        monkeypatch.setattr(courier.AkitaCourierMeshCore, '_connect_mesh', cannot_connect)
         args = ['send', 'peer', str(tmp_path / 'missing')]
     else:
         async def failed_status(*args):
             return {'ok': False, 'error': 'not running'}
-        monkeypatch.setattr(azm, 'send_control_command', failed_status)
+        monkeypatch.setattr(courier, 'send_control_command', failed_status)
         args = ['status']
     monkeypatch.setattr(sys, 'argv', ['akita'] + args)
-    assert await azm.main() == 1
+    assert await courier.main() == 1
 
 
 @pytest.mark.parametrize("option,expected_offset", [("overwrite", 0), ("resume", 3)])
@@ -268,14 +268,14 @@ async def test_file_replacement_and_explicit_resume(tmp_path, option, expected_o
 
     app.mesh.send_msg = capture
     tid = await app.receive_file(target, **{option: True})
-    await app._handle_zmodem_data("peer", start_frame(size=len(content)))
+    await app._handle_protocol_data("peer", start_frame(size=len(content)))
     control = b"R" if expected_offset else b"A"
-    assert replies == [zm._frame(control + struct.pack("!Q", expected_offset))]
-    data = zm._frame(b"D" + struct.pack("!Q", expected_offset) + content[expected_offset:])
-    await app._handle_zmodem_data("peer", data)
+    assert replies == [protocol._frame(control + struct.pack("!Q", expected_offset))]
+    data = protocol._frame(b"D" + struct.pack("!Q", expected_offset) + content[expected_offset:])
+    await app._handle_protocol_data("peer", data)
     if option == "overwrite":
         assert target.read_bytes() == original
-    await app._handle_zmodem_data("peer", zm._frame(b"E"))
+    await app._handle_protocol_data("peer", protocol._frame(b"E"))
     assert app._transfer_results[tid]
     assert target.read_bytes() == content
     assert not list(tmp_path.glob(".akita-*"))
@@ -286,8 +286,8 @@ async def test_cancel_overwrite_keeps_original(tmp_path):
     target = tmp_path / "target"
     target.write_bytes(b"original")
     tid = await app.receive_file(target, overwrite=True)
-    await app._handle_zmodem_data("peer", start_frame())
-    await app._handle_zmodem_data("peer", zm._frame(b"D" + bytes(8) + b"ab"))
+    await app._handle_protocol_data("peer", start_frame())
+    await app._handle_protocol_data("peer", protocol._frame(b"D" + bytes(8) + b"ab"))
     assert app.cancel_transfer(tid)
     assert not app._transfer_results[tid]
     assert target.read_bytes() == b"original"
@@ -299,7 +299,7 @@ async def test_receive_does_not_clobber_file_created_while_waiting(tmp_path):
     dest = tmp_path / "target"
     tid = await app.receive_file(dest)
     dest.write_bytes(b"other data")
-    await app._handle_zmodem_data("peer", start_frame())
+    await app._handle_protocol_data("peer", start_frame())
     assert not app._transfer_results[tid]
     assert dest.read_bytes() == b"other data"
 
@@ -310,7 +310,7 @@ async def test_resume_rejects_non_partial_target(tmp_path):
     assert await app.receive_file(target, resume=True) is None
     target.write_bytes(b"original")
     tid = await app.receive_file(target, resume=True)
-    await app._handle_zmodem_data("peer", start_frame())
+    await app._handle_protocol_data("peer", start_frame())
     assert not app._transfer_results[tid]
     assert target.read_bytes() == b"original"
 
@@ -320,10 +320,10 @@ async def test_unlisted_sender_cannot_claim_explicit_slot(tmp_path):
     dest = tmp_path / "target"
     tid = await app.receive_file(dest)
     for src in ("trust", "trusted-extra", "other"):
-        await app._handle_zmodem_data(src, start_frame())
+        await app._handle_protocol_data(src, start_frame())
     assert app.transfers[tid]["state"] == "waiting"
     assert not dest.exists()
-    await app._handle_zmodem_data("trusted", start_frame())
+    await app._handle_protocol_data("trusted", start_frame())
     assert app.transfers[tid]["dest"] == "trusted"
     await app.stop()
 
@@ -341,13 +341,13 @@ async def test_failed_receiver_reply_recovers_on_retransmission(tmp_path, failed
             raise OSError("radio busy")
 
     app.mesh.send_msg = flaky_reply
-    frames = [start_frame(), zm._frame(b"D" + bytes(8) + b"abcd"), zm._frame(b"E")]
+    frames = [start_frame(), protocol._frame(b"D" + bytes(8) + b"abcd"), protocol._frame(b"E")]
     for index, frame in enumerate(frames):
-        await app._handle_zmodem_data("peer", frame)
+        await app._handle_protocol_data("peer", frame)
         if index == failed_frame:
             assert tid in app.transfers
-            await app._handle_zmodem_data("peer", frame)
-    assert replies[-1] == zm._frame(b"E")
+            await app._handle_protocol_data("peer", frame)
+    assert replies[-1] == protocol._frame(b"E")
     assert app._transfer_results[tid]
     assert target.read_bytes() == b"abcd"
 
@@ -355,13 +355,13 @@ async def test_failed_receiver_reply_recovers_on_retransmission(tmp_path, failed
 async def test_failed_end_reply_is_not_reported_as_success(tmp_path):
     app = make_app(tmp_path, max_consecutive_send_failures=1)
     tid = await app.receive_file(tmp_path / "target")
-    await app._handle_zmodem_data("peer", start_frame(size=0))
+    await app._handle_protocol_data("peer", start_frame(size=0))
 
     async def send_error(dest, message):
-        return SimpleNamespace(type=azm.EventType.ERROR, payload="radio busy")
+        return SimpleNamespace(type=courier.EventType.ERROR, payload="radio busy")
 
     app.mesh.send_msg = send_error
-    await app._handle_zmodem_data("peer", zm._frame(b"E"))
+    await app._handle_protocol_data("peer", protocol._frame(b"E"))
     assert app._transfer_results[tid] is False
 
 
@@ -369,13 +369,13 @@ async def test_previous_receive_does_not_echo_end_for_new_sender(tmp_path):
     app = make_app(tmp_path, allowed_senders=["other"])
     src = tmp_path / "empty"
     src.touch()
-    app._completed_receivers["peer"] = (azm.time.time(), None)
+    app._completed_receivers["peer"] = (courier.time.time(), None)
     start_sent = asyncio.Event()
     end_sent = asyncio.Event()
 
     async def capture(dest, message):
         start_sent.set()
-        if decode_mesh_message(message)[2:] == zm._frame(b"E"):
+        if decode_mesh_message(message)[2:] == protocol._frame(b"E"):
             end_sent.set()
 
     app.mesh.send_msg = capture
@@ -384,9 +384,9 @@ async def test_previous_receive_does_not_echo_end_for_new_sender(tmp_path):
     try:
         await asyncio.wait_for(start_sent.wait(), 1)
         assert await app.send_file("peer", src) is None
-        await app._handle_zmodem_data("peer", zm._frame(b"A" + bytes(8)))
+        await app._handle_protocol_data("peer", protocol._frame(b"A" + bytes(8)))
         await asyncio.wait_for(end_sent.wait(), 1)
-        await app._handle_zmodem_data("peer", zm._frame(b"E"))
+        await app._handle_protocol_data("peer", protocol._frame(b"E"))
         await asyncio.wait_for(done.wait(), 1)
         assert app._transfer_results[tid]
     finally:
@@ -396,9 +396,9 @@ async def test_previous_receive_does_not_echo_end_for_new_sender(tmp_path):
 async def test_invalid_data_does_not_keep_transfer_alive(tmp_path):
     app = make_app(tmp_path, timeout=0.05)
     tid = await app.receive_file(tmp_path / "target")
-    await app._handle_zmodem_data("peer", start_frame())
+    await app._handle_protocol_data("peer", start_frame())
     original = app.transfers[tid]["last_act"]
-    await app._handle_zmodem_data("peer", b"junk")
+    await app._handle_protocol_data("peer", b"junk")
     assert app.transfers[tid]["last_act"] == original
     timer = asyncio.create_task(app._timeout_check())
     try:
@@ -415,7 +415,7 @@ def test_invalid_config_cannot_silently_enable_defaults(tmp_path, bad_config):
     config = tmp_path / "config.json"
     config.write_text(bad_config)
     with pytest.raises(ValueError):
-        azm.AkitaZmodemMeshCore(config_file=config)
+        courier.AkitaCourierMeshCore(config_file=config)
     assert config.read_text() == bad_config
 
 
@@ -425,12 +425,12 @@ async def test_control_socket_status_and_cancel(tmp_path):
     try:
         assert await app.start_control_server()
         config = {"control_port": app._control_server.sockets[0].getsockname()[1]}
-        status = await azm.send_control_command(config, "status", tid)
+        status = await courier.send_control_command(config, "status", tid)
         assert status["transfer"]["state"] == "waiting"
-        invalid = await azm.send_control_command(config, "cancel", 1.9)
+        invalid = await courier.send_control_command(config, "cancel", 1.9)
         assert invalid["ok"] is False
         assert tid in app.transfers
-        assert await azm.send_control_command(config, "cancel", tid) == {"ok": True}
+        assert await courier.send_control_command(config, "cancel", tid) == {"ok": True}
         assert app._transfer_results[tid] is False
     finally:
         await app.stop()
@@ -450,10 +450,10 @@ async def test_control_socket_handles_bad_or_silent_server(monkeypatch, response
         await writer.wait_closed()
         disconnected.set()
 
-    monkeypatch.setattr(azm, "CONTROL_TIMEOUT_S", 0.1)
+    monkeypatch.setattr(courier, "CONTROL_TIMEOUT_S", 0.1)
     async with await asyncio.start_server(fake_server, "127.0.0.1", 0) as server:
         config = {"control_port": server.sockets[0].getsockname()[1]}
-        result = await asyncio.wait_for(azm.send_control_command(config, "status"), 1)
+        result = await asyncio.wait_for(courier.send_control_command(config, "status"), 1)
         assert result["ok"] is False
         await asyncio.wait_for(disconnected.wait(), 1)
 
@@ -463,7 +463,7 @@ def test_archiving_temp_directory_skips_its_own_zip(tmp_path):
     source.mkdir()
     (source / "report").write_text("report")
     path = source / "archive.zip"
-    azm._zip_directory(source, path, 0)
+    courier._zip_directory(source, path, 0)
     with zipfile.ZipFile(path) as archive:
         assert archive.namelist() == ["report"]
 
@@ -477,7 +477,7 @@ def test_damaged_archive_preserves_existing_files(tmp_path):
         z.writestr("later", "damaged")
     path.write_bytes(path.read_bytes().replace(b"damaged", b"invalid"))
     with pytest.raises(zipfile.BadZipFile):
-        azm._safe_extract_zip(path, tmp_path, overwrite=True)
+        courier._safe_extract_zip(path, tmp_path, overwrite=True)
     assert target.read_text() == "original"
     assert not (tmp_path / "later").exists()
 
@@ -489,16 +489,16 @@ async def test_cancelling_directory_task_removes_temp_files(tmp_path):
     await asyncio.sleep(0)
     tid = next(iter(app.transfers))
     zip_name = app.transfers[tid]["file"]
-    await app._handle_zmodem_data("peer", start_frame())
+    await app._handle_protocol_data("peer", start_frame())
     staged = app.transfers[tid]["staged_path"]
     receive.cancel()
     with pytest.raises(asyncio.CancelledError):
         await receive
     assert done.is_set()
     assert not app.transfers
-    assert not azm.os.path.exists(zip_name)
-    assert not azm.os.path.exists(staged)
-    assert zip_name not in azm._temp_zip_files
+    assert not courier.os.path.exists(zip_name)
+    assert not courier.os.path.exists(staged)
+    assert zip_name not in courier._temp_zip_files
 
 
 async def test_resume_refuses_replaced_partial_file(tmp_path):
@@ -509,7 +509,7 @@ async def test_resume_refuses_replaced_partial_file(tmp_path):
     replacement = tmp_path / "replacement"
     replacement.write_bytes(b"xx")
     replacement.replace(partial)
-    await app._handle_zmodem_data("peer", start_frame())
+    await app._handle_protocol_data("peer", start_frame())
     assert app._transfer_results[tid] is False
     assert partial.read_bytes() == b"xx"
 
@@ -519,7 +519,7 @@ async def test_cannot_start_second_session_with_bound_contact(tmp_path):
     key = "0123456789abcdef" * 4
     app.mesh.get_contact_by_name = lambda name: {"public_key": key, "adv_name": name}
     await app.receive_file(tmp_path / "received")
-    await app._handle_zmodem_data(key[:12], start_frame())
+    await app._handle_protocol_data(key[:12], start_frame())
     source = tmp_path / "source"
     source.write_bytes(b"abc")
     assert await app.send_file("Office", source) is None

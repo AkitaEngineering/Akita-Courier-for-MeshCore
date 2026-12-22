@@ -2,14 +2,14 @@ import asyncio
 
 import pytest
 
-from akita_zmodem_meshcore import AkitaZmodemMeshCore, _safe_extract_zip
+from akita_courier_meshcore import AkitaCourierMeshCore, _safe_extract_zip
 from mesh_transport import MESHCORE_MAX_BINARY_CHUNK
 from tests.mocks import MockMesh
 
 
 @pytest.mark.asyncio
 async def test_send_file_with_directory(tmp_path):
-    app = AkitaZmodemMeshCore()
+    app = AkitaCourierMeshCore()
     app.mesh = object()  # stub so send_file doesn't early exit
     # create a directory
     d = tmp_path / "dir"
@@ -23,13 +23,13 @@ def test_validate_config_types(tmp_path):
     cfg = tmp_path / "bad.json"
     cfg.write_text('{"mesh_packet_chunk_size": "large"}')
     with pytest.raises(ValueError):
-        AkitaZmodemMeshCore(config_file=str(cfg))
+        AkitaCourierMeshCore(config_file=str(cfg))
 
 
 @pytest.mark.parametrize(
     "content",
     [
-        '{"zmodem_app_port": 70000}',
+        '{"courier_app_port": 70000}',
         '{"chunk_size": 0}',
         '{"mesh_connection_type": "bluetooth"}',
         '{"mesh_tcp_port": 0}',
@@ -41,13 +41,13 @@ def test_validate_config_rejects_invalid_runtime_values(tmp_path, content):
     cfg = tmp_path / "bad_runtime.json"
     cfg.write_text(content)
     with pytest.raises(ValueError):
-        AkitaZmodemMeshCore(config_file=str(cfg))
+        AkitaCourierMeshCore(config_file=str(cfg))
 
 
 def test_validate_config_clamps_oversized_mesh_chunk(tmp_path):
     cfg = tmp_path / "legacy_chunk.json"
     cfg.write_text('{"mesh_packet_chunk_size": 185}')
-    app = AkitaZmodemMeshCore(config_file=str(cfg))
+    app = AkitaCourierMeshCore(config_file=str(cfg))
     assert app.mesh_packet_chunk_size == MESHCORE_MAX_BINARY_CHUNK
 
 
@@ -66,13 +66,13 @@ def test_validate_config_rejects_network_risk_values(tmp_path, content):
     cfg = tmp_path / "bad_network.json"
     cfg.write_text(content)
     with pytest.raises(ValueError):
-        AkitaZmodemMeshCore(config_file=str(cfg))
+        AkitaCourierMeshCore(config_file=str(cfg))
 
 
 def test_validate_config_allows_explicit_unsafe_tx_delay_override(tmp_path):
     cfg = tmp_path / "lab.json"
     cfg.write_text('{"tx_delay_ms": 0, "allow_unsafe_tx_delay": true}')
-    app = AkitaZmodemMeshCore(config_file=str(cfg))
+    app = AkitaCourierMeshCore(config_file=str(cfg))
     assert app.tx_delay_s == 0
 
 
@@ -112,9 +112,9 @@ def test_safe_extract_zip_rejects_existing_file_without_overwrite(tmp_path):
 @pytest.mark.asyncio
 async def test_receive_file_rejects_blocked_parent_path(tmp_path):
     # Simulate a parent path that cannot be created because a file is present.
-    app = AkitaZmodemMeshCore()
+    app = AkitaCourierMeshCore()
     app.mesh = object()
-    # prepare settings to trigger error in _handle_zmodem_data
+    # prepare settings to trigger error in _handle_protocol_data
     dest = tmp_path / "blocked" / "incoming.bin"
     dest.parent.write_text("not a directory")
     tid = await app.receive_file(str(dest), overwrite=True)
@@ -123,7 +123,7 @@ async def test_receive_file_rejects_blocked_parent_path(tmp_path):
 
 @pytest.mark.asyncio
 async def test_receive_file_rejects_directory_destination(tmp_path):
-    app = AkitaZmodemMeshCore()
+    app = AkitaCourierMeshCore()
     cli_event = asyncio.Event()
 
     tid = await app.receive_file(
@@ -137,13 +137,13 @@ async def test_receive_file_rejects_directory_destination(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_handle_zmodem_data_receiver_init_failure(tmp_path, monkeypatch):
-    app = AkitaZmodemMeshCore()
+async def test_handle_protocol_data_receiver_init_failure(tmp_path, monkeypatch):
+    app = AkitaCourierMeshCore()
     app.mesh = object()
     dest = tmp_path / "incoming.bin"
     tid = await app.receive_file(str(dest), overwrite=True)
-    # craft a fake payload that _handle_zmodem_data will accept
-    # monkeypatch zmodem.Receiver to simple object
+    # craft a fake payload that _handle_protocol_data will accept
+    # monkeypatch courier_protocol.Receiver to simple object
 
     class DummyRecv:
         def __init__(self, f):
@@ -155,11 +155,11 @@ async def test_handle_zmodem_data_receiver_init_failure(tmp_path, monkeypatch):
         def is_finished(self):
             return False
 
-    monkeypatch.setattr('zmodem.Receiver', DummyRecv)
+    monkeypatch.setattr('courier_protocol.Receiver', DummyRecv)
     import struct
-    import zmodem
-    start = zmodem._frame(b'S' + struct.pack('!H', 1) + b'x' + struct.pack('!Q', 0))
-    await app._handle_zmodem_data('peer', start)
+    import courier_protocol
+    start = courier_protocol._frame(b'S' + struct.pack('!H', 1) + b'x' + struct.pack('!Q', 0))
+    await app._handle_protocol_data('peer', start)
     # transfer should have been cancelled
     assert tid not in app.transfers
 
@@ -173,7 +173,7 @@ async def test_send_directory_skips_symlinks(tmp_path):
     real.write_text("data")
     link = d / "link.txt"
     link.symlink_to(real)
-    app = AkitaZmodemMeshCore()
+    app = AkitaCourierMeshCore()
     app.mesh = object()
     # monkeypatch send_file to capture path of zip created
     called = {}
@@ -196,7 +196,7 @@ async def test_send_directory_skips_symlinks(tmp_path):
 
 @pytest.mark.asyncio
 async def test_send_directory_rejects_missing_path(tmp_path):
-    app = AkitaZmodemMeshCore()
+    app = AkitaCourierMeshCore()
     app.mesh = object()
     cli_event = asyncio.Event()
 
@@ -214,7 +214,7 @@ async def test_send_directory_rejects_missing_path(tmp_path):
 async def test_send_directory_rejects_empty_destination(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
-    app = AkitaZmodemMeshCore()
+    app = AkitaCourierMeshCore()
     app.mesh = object()
     cli_event = asyncio.Event()
 
@@ -226,7 +226,7 @@ async def test_send_directory_rejects_empty_destination(tmp_path):
 
 @pytest.mark.asyncio
 async def test_receive_file_creates_parent_directory(tmp_path):
-    app = AkitaZmodemMeshCore()
+    app = AkitaCourierMeshCore()
     dest = tmp_path / "nested" / "incoming.bin"
 
     tid = await app.receive_file(str(dest), overwrite=True)
@@ -236,13 +236,13 @@ async def test_receive_file_creates_parent_directory(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_handle_zmodem_data_ignores_non_start_payload(tmp_path):
-    app = AkitaZmodemMeshCore()
+async def test_handle_protocol_data_ignores_non_start_payload(tmp_path):
+    app = AkitaCourierMeshCore()
     app.mesh = object()
     dest = tmp_path / "incoming.bin"
     tid = await app.receive_file(str(dest), overwrite=True)
 
-    await app._handle_zmodem_data('peer', b'not-zmodem')
+    await app._handle_protocol_data('peer', b'not-a-frame')
 
     assert tid in app.transfers
     assert app.transfers[tid]["state"] == "waiting"
@@ -251,7 +251,7 @@ async def test_handle_zmodem_data_ignores_non_start_payload(tmp_path):
 
 @pytest.mark.asyncio
 async def test_receive_directory_rejects_file_destination(tmp_path):
-    app = AkitaZmodemMeshCore()
+    app = AkitaCourierMeshCore()
     dest = tmp_path / "not_a_dir"
     dest.write_text("occupied")
     cli_event = asyncio.Event()
@@ -270,7 +270,7 @@ async def test_receive_directory_rejects_file_destination(tmp_path):
 async def test_receive_directory_uses_internal_temp_even_without_overwrite(
         tmp_path,
         monkeypatch):
-    app = AkitaZmodemMeshCore()
+    app = AkitaCourierMeshCore()
     dest = tmp_path / "dir_out"
     captured = {}
 
@@ -297,7 +297,7 @@ def test_validate_config_accepts_max_encoded_chunk(tmp_path):
     cfg = tmp_path / "ok.json"
     cfg.write_text(
         '{"mesh_packet_chunk_size": %d}' % MESHCORE_MAX_BINARY_CHUNK)
-    app = AkitaZmodemMeshCore(config_file=str(cfg))
+    app = AkitaCourierMeshCore(config_file=str(cfg))
     assert app.mesh_packet_chunk_size == MESHCORE_MAX_BINARY_CHUNK
 
 
@@ -331,9 +331,9 @@ async def test_connect_mesh_uses_meshcore_2_3_api(monkeypatch):
             created["tcp"] = (host, port, auto_reconnect)
             return FakeMesh()
 
-    import akita_zmodem_meshcore as mod
+    import akita_courier_meshcore as mod
     monkeypatch.setattr(mod, "MeshCore", FakeMC)
-    app = mod.AkitaZmodemMeshCore({
+    app = mod.AkitaCourierMeshCore({
         "mesh_connection_type": "serial",
         "mesh_serial_port": "/dev/ttyUSB0",
         "mesh_serial_baud": 115200,
@@ -351,10 +351,10 @@ async def test_connect_mesh_uses_meshcore_2_3_api(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_auto_receive_writes_to_incoming_dir(tmp_path):
-    import zmodem as zm
+    import courier_protocol as protocol
 
     incoming = tmp_path / "inbox"
-    app = AkitaZmodemMeshCore({
+    app = AkitaCourierMeshCore({
         "auto_receive": True,
         "incoming_dir": str(incoming),
         "tx_delay_ms": 50,
@@ -363,9 +363,9 @@ async def test_auto_receive_writes_to_incoming_dir(tmp_path):
     src = tmp_path / "field-notes.txt"
     src.write_bytes(b"abc123")
     with open(src, "rb") as sf:
-        start = zm.Sender(sf, chunk_size=8).get_next_packet()
+        start = protocol.Sender(sf, chunk_size=8).get_next_packet()
 
-    await app._handle_zmodem_data("aabbcc", start)
+    await app._handle_protocol_data("aabbcc", start)
 
     dest = incoming / "field-notes.txt"
     assert dest.exists()
@@ -375,28 +375,28 @@ async def test_auto_receive_writes_to_incoming_dir(tmp_path):
 
 @pytest.mark.asyncio
 async def test_receive_rejects_oversized_start(tmp_path):
-    import zmodem as zm
+    import courier_protocol as protocol
 
-    app = AkitaZmodemMeshCore({"max_file_size_bytes": 4, "auto_receive": False})
+    app = AkitaCourierMeshCore({"max_file_size_bytes": 4, "auto_receive": False})
     app.mesh = MockMesh()
     dest = tmp_path / "incoming.bin"
     tid = await app.receive_file(str(dest), overwrite=True)
     src = tmp_path / "big.bin"
     src.write_bytes(b"12345")
     with open(src, "rb") as sf:
-        start = zm.Sender(sf, chunk_size=8).get_next_packet()
+        start = protocol.Sender(sf, chunk_size=8).get_next_packet()
 
-    await app._handle_zmodem_data("peer", start)
+    await app._handle_protocol_data("peer", start)
     assert tid not in app.transfers
     assert not dest.exists() or dest.stat().st_size == 0
 
 
 @pytest.mark.asyncio
 async def test_auto_receive_honors_allowlist(tmp_path):
-    import zmodem as zm
+    import courier_protocol as protocol
 
     incoming = tmp_path / "inbox"
-    app = AkitaZmodemMeshCore({
+    app = AkitaCourierMeshCore({
         "auto_receive": True,
         "incoming_dir": str(incoming),
         "allowed_senders": ["ffff"],
@@ -405,8 +405,8 @@ async def test_auto_receive_honors_allowlist(tmp_path):
     src = tmp_path / "secret.bin"
     src.write_bytes(b"nope")
     with open(src, "rb") as sf:
-        start = zm.Sender(sf, chunk_size=8).get_next_packet()
+        start = protocol.Sender(sf, chunk_size=8).get_next_packet()
 
-    await app._handle_zmodem_data("aabbcc", start)
+    await app._handle_protocol_data("aabbcc", start)
     assert not incoming.exists() or list(incoming.iterdir()) == []
     assert app.transfers == {}

@@ -1,0 +1,5 @@
+include CHANGELOG.md CONTRIBUTING.md USE_CASES.md
+include akita_courier_meshcore_config.json.example
+include requirements.txt requirements-dev.txt pytest.ini .flake8
+recursive-include docs *.md *.png
+recursive-include tests *.py
