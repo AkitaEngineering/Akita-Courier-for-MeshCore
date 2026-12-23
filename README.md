@@ -93,7 +93,10 @@ The default size limit is **1 MiB**. Small files take less airtime.
 
 ## License
 
-Akita Courier for MeshCore is developed by
-[Akita Engineering](https://akitaengineering.com) and distributed under the
-[GNU General Public License, version 3 only](LICENSE).
+Copyright (C) 2025-2026 Akita Labs Inc., Niagara Falls, Ontario, Canada.
+[Akita Engineering](https://akitaengineering.com) develops this program as
+the research and development division of Akita Labs Inc.
+
+Akita Courier for MeshCore is distributed under the
+[GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only).
 See the [project license notice](LICENSE_NOTICE.md).

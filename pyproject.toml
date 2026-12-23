@@ -12,7 +12,7 @@ license-files = ["LICENSE", "LICENSE_NOTICE.md"]
 keywords = ["akita", "meshcore", "file-transfer", "lora", "radio"]
 requires-python = ">=3.10"
 authors = [
-    { name = "Akita Engineering", email = "info@akitaengineering.com" },
+    { name = "Akita Labs Inc.", email = "info@akitaengineering.com" },
 ]
 dependencies = [
     "meshcore==2.3.7",

@@ -1,3 +1,36 @@
+Akita Courier for MeshCore
+Copyright (C) 2025-2026 Akita Labs Inc.
+
+This program sends files and directories over MeshCore radios with
+resumable transfers.
+
+Copyright in this program is held by Akita Labs Inc. Akita Engineering
+develops it as the research and development division of Akita Labs Inc.
+
+    Akita Labs Inc.
+    Niagara Falls, Ontario, Canada
+    https://akitaengineering.com
+    https://akitalabs.ca
+    info@akitaengineering.com
+    https://github.com/AkitaEngineering/Akita-Courier-for-MeshCore
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, version 3.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+The GNU General Public License, version 3 (29 June 2007), follows
+unchanged. SPDX-License-Identifier: GPL-3.0-only
+
+----------------------------------------------------------------------
+
                     GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007
 
